@@ -1,19 +1,15 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
-import { signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import AccountAvatarButton from "@/components/account-avatar-button";
+import AppTopbar from "@/components/app-topbar";
 import BatchDraftAssignBar from "@/components/batch-draft-assign-bar";
 import BoxesLoader from "@/components/boxes-loader";
 import GradientProgressBar from "@/components/gradient-progress-bar";
 import IosCheckbox from "@/components/ios-checkbox";
 import MailActionsBar from "@/components/mail-actions-bar";
 import TaskPedestalIcon, { type PedestalTone } from "@/components/task-pedestal-icon";
-import ThemeToggle from "@/components/theme-toggle";
-import TopNavGlass from "@/components/top-nav-glass";
 import { isActivityAdminEmail } from "@/lib/activity-types";
 import { resolveUserAvatar } from "@/lib/avatars";
 import type { CodeTask } from "@/lib/code-task-types";
@@ -361,25 +357,24 @@ export default function CodeTasksWorkspace() {
     setLoading(true);
     setError("");
     try {
-      const accountResponse = await fetch("/api/account", { cache: "no-store" });
-      if (accountResponse.status === 401) {
+      const [accountResponse, response] = await Promise.all([
+        fetch("/api/account", { cache: "no-store" }),
+        fetch("/api/code-tasks", { cache: "no-store" }),
+      ]);
+      if (accountResponse.status === 401 || response.status === 401) {
         router.replace("/login");
         return;
       }
-      const accountResult = await readJsonResponse<{ error?: string; user?: Account }>(accountResponse);
+      const [accountResult, result] = await Promise.all([
+        readJsonResponse<{ error?: string; user?: Account }>(accountResponse),
+        readJsonResponse<{
+          error?: string;
+          received?: CodeTaskItem[];
+          sent?: CodeTaskItem[];
+          drafts?: CodeTaskItem[];
+        }>(response),
+      ]);
       if (accountResult.user) setAccount(accountResult.user);
-
-      const response = await fetch("/api/code-tasks", { cache: "no-store" });
-      if (response.status === 401) {
-        router.replace("/login");
-        return;
-      }
-      const result = await readJsonResponse<{
-        error?: string;
-        received?: CodeTaskItem[];
-        sent?: CodeTaskItem[];
-        drafts?: CodeTaskItem[];
-      }>(response);
       if (!response.ok) throw new Error(result.error || "Không thể tải danh sách bài tập code.");
       const nextReceived = result.received ?? [];
       const nextSent = result.sent ?? [];
@@ -525,23 +520,12 @@ export default function CodeTasksWorkspace() {
 
   return (
     <main className="tasks-page">
-      <header className="dashboard-topbar">
-        <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
-          <Link className="dashboard-brand" href="/">
-            <Image src="/erd-draw-logo.png" alt="ERD Draw" width={144} height={96} priority unoptimized />
-          </Link>
-          <TopNavGlass active="code-tasks" showActivity={isActivityAdminEmail(account?.email)} />
-        </div>
-        <div className="dashboard-user">
-          <ThemeToggle />
-          <AccountAvatarButton account={account} onUpdated={(image) => setAccount((prev) => (prev ? { ...prev, image } : prev))} />
-          <div className="user-details">
-            <strong>{account?.name || "Tài khoản"}</strong>
-            <span>{account?.email}</span>
-          </div>
-          <button type="button" onClick={() => void signOut({ callbackUrl: "/login" })}>Đăng xuất</button>
-        </div>
-      </header>
+      <AppTopbar
+        active="code-tasks"
+        account={account}
+        showActivity={isActivityAdminEmail(account?.email)}
+        onAvatarUpdated={(image) => setAccount((prev) => (prev ? { ...prev, image } : prev))}
+      />
 
       <section className="tasks-content">
         <div className="tasks-heading">

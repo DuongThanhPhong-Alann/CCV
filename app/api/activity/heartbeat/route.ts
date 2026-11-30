@@ -1,5 +1,6 @@
 import { recordUserActivity } from "@/lib/activity-logger";
 import type { ActivityKind, ActivitySegmentEndReason } from "@/lib/activity-types";
+import { runAfterResponse } from "@/lib/app-data";
 import { currentOwnerId } from "@/lib/current-user";
 
 export const runtime = "nodejs";
@@ -57,16 +58,19 @@ export async function POST(request: Request) {
         ? "logout"
         : undefined;
 
-  await recordUserActivity({
-    userId: ownerId.toString(),
-    event,
-    kind,
-    path,
-    targetId,
-    title,
-    note,
-    reason,
-  });
+  const userId = ownerId.toString();
+  runAfterResponse(() =>
+    recordUserActivity({
+      userId,
+      event,
+      kind,
+      path,
+      targetId,
+      title,
+      note,
+      reason,
+    }),
+  );
 
   return Response.json({ ok: true });
 }

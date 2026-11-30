@@ -2,7 +2,7 @@ import bcrypt from "bcryptjs";
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import { recordUserActivity } from "@/lib/activity-logger";
-import { listAppDocuments, type AppDocument } from "@/lib/app-data";
+import { listAppDocuments, runAfterResponse, type AppDocument } from "@/lib/app-data";
 import { getDatabase } from "@/lib/mongodb";
 
 export const SESSION_IDLE_TIMEOUT_SECONDS = 30 * 60;
@@ -48,24 +48,30 @@ export const authOptions: NextAuthOptions = {
   events: {
     async signIn({ user }) {
       if (user?.id) {
-        await recordUserActivity({
-          userId: user.id,
-          event: "login",
-          kind: "login",
-          path: "/login",
-          title: "Đăng nhập vào hệ thống",
-        });
+        const userId = user.id;
+        runAfterResponse(() =>
+          recordUserActivity({
+            userId,
+            event: "login",
+            kind: "login",
+            path: "/login",
+            title: "Đăng nhập vào hệ thống",
+          }),
+        );
       }
     },
     async signOut({ token }) {
       if (token?.sub) {
-        await recordUserActivity({
-          userId: token.sub,
-          event: "logout",
-          kind: "logout",
-          path: "/login",
-          reason: "logout",
-        });
+        const userId = token.sub;
+        runAfterResponse(() =>
+          recordUserActivity({
+            userId,
+            event: "logout",
+            kind: "logout",
+            path: "/login",
+            reason: "logout",
+          }),
+        );
       }
     },
   },

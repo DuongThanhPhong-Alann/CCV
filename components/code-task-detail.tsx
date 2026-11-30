@@ -1,22 +1,19 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
-import { signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import AccountAvatarButton from "@/components/account-avatar-button";
+import AppTopbar from "@/components/app-topbar";
 import BoxesLoader from "@/components/boxes-loader";
 import CodeEditorPane from "@/components/code-editor-pane";
 import GradientProgressBar from "@/components/gradient-progress-bar";
-import ThemeToggle from "@/components/theme-toggle";
-import TopNavGlass from "@/components/top-nav-glass";
 import { DueDateAssignField, DueDateEditorCard, localDateTimeInputToIso } from "@/components/due-date-control";
 import CodePreviewFrame, {
   analyzeCodeInSandbox,
   evaluateCodeInSandbox,
 } from "@/components/code-preview-frame";
 import MultiRecipientPicker, { type RecipientAccount } from "@/components/multi-recipient-picker";
+import { PcOnlyInlineNotice, useIsMobile } from "@/components/pc-only-notice";
 import RunCodeOverlay from "@/components/run-code-overlay";
 import { isActivityAdminEmail } from "@/lib/activity-types";
 import { CRITERION_TYPE_LABELS, createCriterionId, EMPTY_CODE_BUNDLE } from "@/lib/code-grader";
@@ -109,6 +106,7 @@ function CriterionListTable({
 
 export default function CodeTaskDetail({ taskId }: { taskId: string }) {
   const router = useRouter();
+  const isMobile = useIsMobile();
   const [account, setAccount] = useState<Account | null>(null);
   const [task, setTask] = useState<CodeTask | null>(null);
   const [viewerRole, setViewerRole] = useState<ViewerRole>("assignee");
@@ -157,20 +155,19 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
     setLoading(true);
     setError("");
     try {
-      const accountResponse = await fetch("/api/account", { cache: "no-store" });
-      if (accountResponse.status === 401) {
+      const [accountResponse, response] = await Promise.all([
+        fetch("/api/account", { cache: "no-store" }),
+        fetch(`/api/code-tasks/${taskId}`, { cache: "no-store" }),
+      ]);
+      if (accountResponse.status === 401 || response.status === 401) {
         router.replace("/login");
         return;
       }
-      const accountResult = await readJsonResponse<{ error?: string; user?: Account }>(accountResponse);
+      const [accountResult, result] = await Promise.all([
+        readJsonResponse<{ error?: string; user?: Account }>(accountResponse),
+        readJsonResponse<{ error?: string; task?: CodeTask; viewerRole?: ViewerRole }>(response),
+      ]);
       if (accountResult.user) setAccount(accountResult.user);
-
-      const response = await fetch(`/api/code-tasks/${taskId}`, { cache: "no-store" });
-      if (response.status === 401) {
-        router.replace("/login");
-        return;
-      }
-      const result = await readJsonResponse<{ error?: string; task?: CodeTask; viewerRole?: ViewerRole }>(response);
       if (!response.ok || !result.task || !result.viewerRole) {
         throw new Error(result.error || "Không thể tải bài tập code.");
       }
@@ -626,23 +623,13 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
 
   return (
     <main className="task-detail-page">
-      <header className="dashboard-topbar">
-        <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
-          <Link className="dashboard-brand" href="/">
-            <Image src="/erd-draw-logo.png" alt="ERD Draw" width={144} height={96} priority unoptimized />
-          </Link>
-          <TopNavGlass active="code-tasks" showActivity={isActivityAdminEmail(account?.email)} breadcrumb="Chi tiết" />
-        </div>
-        <div className="dashboard-user">
-          <ThemeToggle />
-          <AccountAvatarButton account={account} onUpdated={(image) => setAccount((prev) => (prev ? { ...prev, image } : prev))} />
-          <div className="user-details">
-            <strong>{account?.name || "Tài khoản"}</strong>
-            <span>{account?.email}</span>
-          </div>
-          <button type="button" onClick={() => void signOut({ callbackUrl: "/login" })}>Đăng xuất</button>
-        </div>
-      </header>
+      <AppTopbar
+        active="code-tasks"
+        account={account}
+        showActivity={isActivityAdminEmail(account?.email)}
+        breadcrumb="Chi tiết"
+        onAvatarUpdated={(image) => setAccount((prev) => (prev ? { ...prev, image } : prev))}
+      />
 
       <section className="task-detail-content code-detail-content">
         <div className="task-detail-top-nav">
@@ -708,7 +695,15 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
           {/* ─── CREATOR: DRAFT STUDIO ────────────────────────────── */}
           {isCreator && task.status === "draft" && (
             <>
-              <section className="code-studio-section">
+              {isMobile ? (
+                <section className="code-studio-section">
+                  <PcOnlyInlineNotice
+                    title="Phần soạn code & chỉnh sửa đáp án chỉ dành cho PC"
+                    description="Trên điện thoại bạn vẫn có thể xem đề bài, giao bài cho học viên, chỉnh hạn nộp và theo dõi kết quả. Để chỉnh sửa code đáp án mẫu, code khởi tạo và bộ tiêu chí, vui lòng mở trên máy tính (PC / Laptop)."
+                  />
+                </section>
+              ) : (
+                <section className="code-studio-section">
                 <div className="code-studio-header">
                   <div>
                     <span className="dashboard-eyebrow">STUDIO SOẠN ĐỀ & ĐÁP ÁN MẪU (VS CODE MULTI-FILE)</span>
@@ -993,6 +988,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
                   )}
                 </div>
               </section>
+              )}
 
               {/* Assign panel */}
               <section className="task-action-panel task-assign-panel">
@@ -1134,56 +1130,60 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
           {/* ─── ASSIGNEE: WORKING VS CODE IDE ────────────────────── */}
           {!isCreator && task.status === "accepted" && (
             <section className="code-workspace-section">
-              <RunCodeOverlay visible={running} label="Đang chạy code & chấm điểm…" />
-              <div className="code-workspace-bar">
-                <div className="code-workspace-score">
-                  {autoGradeResult ? (
-                    <>
-                      <span className={`code-big-badge ${autoGradeResult.passed ? "is-pass" : "is-fail"}`}>
-                        {autoGradeResult.passed ? "PASS" : "CHƯA ĐẠT"} · {autoGradeResult.earnedPoints}/{autoGradeResult.totalPoints}đ ({autoGradeResult.percentage}%)
-                      </span>
+              {!isMobile && <RunCodeOverlay visible={running} label="Đang chạy code & chấm điểm…" />}
+              {(!isMobile || autoGradeResult || lastSavedLabel) && (
+                <div className="code-workspace-bar">
+                  <div className="code-workspace-score">
+                    {autoGradeResult ? (
+                      <>
+                        <span className={`code-big-badge ${autoGradeResult.passed ? "is-pass" : "is-fail"}`}>
+                          {autoGradeResult.passed ? "PASS" : "CHƯA ĐẠT"} · {autoGradeResult.earnedPoints}/{autoGradeResult.totalPoints}đ ({autoGradeResult.percentage}%)
+                        </span>
+                        <span className="code-score-detail">
+                          Đạt {autoGradeResult.passedCount}/{autoGradeResult.totalCount} tiêu chí (Ngưỡng Pass ≥ {task.passThreshold}%)
+                          {task.lastRun?.runCount ? ` · Run ${task.lastRun.runCount} lần` : ""}
+                        </span>
+                      </>
+                    ) : (
                       <span className="code-score-detail">
-                        Đạt {autoGradeResult.passedCount}/{autoGradeResult.totalCount} tiêu chí (Ngưỡng Pass ≥ {task.passThreshold}%)
-                        {task.lastRun?.runCount ? ` · Run ${task.lastRun.runCount} lần` : ""}
+                        Tạo/chỉnh sửa file trong Explorer rồi bấm <strong>▶ Run Code</strong> để xem kết quả và chấm tự động.
                       </span>
-                    </>
-                  ) : (
-                    <span className="code-score-detail">
-                      Tạo/chỉnh sửa file trong Explorer rồi bấm <strong>▶ Run Code</strong> để xem kết quả và chấm tự động.
-                    </span>
+                    )}
+                    {lastSavedLabel && <span className="code-saved-chip">☁ {savingCode ? "Đang lưu…" : lastSavedLabel}</span>}
+                  </div>
+                  {!isMobile && (
+                    <div className="code-workspace-buttons">
+                      <button
+                        type="button"
+                        className="code-kbd-btn btn-white"
+                        disabled={busy || running}
+                        onClick={resetStarterCode}
+                      >
+                        <span className="btn-txt">Khôi phục mẫu</span>
+                        <kbd className="btn-kbd">↺</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        className="code-kbd-btn btn-green"
+                        disabled={busy || savingCode}
+                        onClick={() => void saveStudentCode(false)}
+                      >
+                        <span className="btn-txt">{savingCode ? "Đang lưu…" : "Lưu code"}</span>
+                        <kbd className="btn-kbd">Ctrl+S</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        className="code-kbd-btn btn-blue"
+                        disabled={busy || running}
+                        onClick={() => void triggerRun()}
+                      >
+                        <span className="btn-txt">{running ? "Đang chạy & chấm…" : "Run Code"}</span>
+                        <kbd className="btn-kbd">Ctrl+↵</kbd>
+                      </button>
+                    </div>
                   )}
-                  {lastSavedLabel && <span className="code-saved-chip">☁ {savingCode ? "Đang lưu…" : lastSavedLabel}</span>}
                 </div>
-                <div className="code-workspace-buttons">
-                  <button
-                    type="button"
-                    className="code-kbd-btn btn-white"
-                    disabled={busy || running}
-                    onClick={resetStarterCode}
-                  >
-                    <span className="btn-txt">Khôi phục mẫu</span>
-                    <kbd className="btn-kbd">↺</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    className="code-kbd-btn btn-green"
-                    disabled={busy || savingCode}
-                    onClick={() => void saveStudentCode(false)}
-                  >
-                    <span className="btn-txt">{savingCode ? "Đang lưu…" : "Lưu code"}</span>
-                    <kbd className="btn-kbd">Ctrl+S</kbd>
-                  </button>
-                  <button
-                    type="button"
-                    className="code-kbd-btn btn-blue"
-                    disabled={busy || running}
-                    onClick={() => void triggerRun()}
-                  >
-                    <span className="btn-txt">{running ? "Đang chạy & chấm…" : "Run Code"}</span>
-                    <kbd className="btn-kbd">Ctrl+↵</kbd>
-                  </button>
-                </div>
-              </div>
+              )}
 
               {autoGradeResult && (
                 <div className="code-progress-bar-wrap">
@@ -1195,55 +1195,64 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
                 </div>
               )}
 
-              <div className="code-ide-grid">
-                <div>
-                  <CodeEditorPane
-                    value={studentCode}
-                    onChange={(next) => {
-                      dirtyRef.current = true;
-                      setStudentCode(next);
-                    }}
-                    onRunShortcut={() => void triggerRun()}
-                    onSaveShortcut={() => void saveStudentCode(false)}
-                    height={430}
-                    label="Code bài làm"
-                    workspaceName="MY-PROJECT"
-                  />
-                </div>
-                <div className="code-preview-panel">
-                  <div className="code-preview-header">
-                    <span>🌐 Kết quả hiển thị trang web (tương tác trực tiếp)</span>
-                    {latestRunCount > 0 && (
-                      <span className="task-sub-count">▶ Đã Run {latestRunCount} lần</span>
-                    )}
+              {isMobile ? (
+                <PcOnlyInlineNotice
+                  title="Phần viết & chạy code chỉ dành cho PC"
+                  description="Bạn vẫn xem được đầy đủ đề bài, hạn nộp, tiến độ và chi tiết chấm tiêu chí ngay trên điện thoại. Để viết code HTML/CSS/JS, tạo file và bấm Run Code, vui lòng mở trên máy tính (PC / Laptop)."
+                />
+              ) : (
+                <>
+                  <div className="code-ide-grid">
+                    <div>
+                      <CodeEditorPane
+                        value={studentCode}
+                        onChange={(next) => {
+                          dirtyRef.current = true;
+                          setStudentCode(next);
+                        }}
+                        onRunShortcut={() => void triggerRun()}
+                        onSaveShortcut={() => void saveStudentCode(false)}
+                        height={430}
+                        label="Code bài làm"
+                        workspaceName="MY-PROJECT"
+                      />
+                    </div>
+                    <div className="code-preview-panel">
+                      <div className="code-preview-header">
+                        <span>🌐 Kết quả hiển thị trang web (tương tác trực tiếp)</span>
+                        {latestRunCount > 0 && (
+                          <span className="task-sub-count">▶ Đã Run {latestRunCount} lần</span>
+                        )}
+                      </div>
+                      <CodePreviewFrame
+                        code={executedCode}
+                        criteria={task.criteria}
+                        passThreshold={task.passThreshold}
+                        runSignal={runSignal}
+                        title="Kết quả code bài làm"
+                        height={430}
+                        onPreviewLogs={setPreviewLogs}
+                      />
+                    </div>
                   </div>
-                  <CodePreviewFrame
-                    code={executedCode}
-                    criteria={task.criteria}
-                    passThreshold={task.passThreshold}
-                    runSignal={runSignal}
-                    title="Kết quả code bài làm"
-                    height={430}
-                    onPreviewLogs={setPreviewLogs}
-                  />
-                </div>
-              </div>
 
-              {(autoGradeResult || mergedConsoleErrors.length > 0 || mergedConsoleLogs.length > 0) && (
-                <div className="code-console-box">
-                  <strong>Console / Lỗi JS:</strong>
-                  {mergedConsoleErrors.map((errMsg, i) => (
-                    <div className="console-line is-error" key={`err_${i}`}>✕ {errMsg}</div>
-                  ))}
-                  {mergedConsoleLogs.map((logMsg, i) => (
-                    <div className="console-line" key={`log_${i}`}>› {logMsg}</div>
-                  ))}
-                  {mergedConsoleErrors.length === 0 && mergedConsoleLogs.length === 0 && (
-                    <div className="console-line" style={{ color: "#94a3b8" }}>
-                      (Console trống — hãy dùng console.log(...) để in kết quả)
+                  {(autoGradeResult || mergedConsoleErrors.length > 0 || mergedConsoleLogs.length > 0) && (
+                    <div className="code-console-box">
+                      <strong>Console / Lỗi JS:</strong>
+                      {mergedConsoleErrors.map((errMsg, i) => (
+                        <div className="console-line is-error" key={`err_${i}`}>✕ {errMsg}</div>
+                      ))}
+                      {mergedConsoleLogs.map((logMsg, i) => (
+                        <div className="console-line" key={`log_${i}`}>› {logMsg}</div>
+                      ))}
+                      {mergedConsoleErrors.length === 0 && mergedConsoleLogs.length === 0 && (
+                        <div className="console-line" style={{ color: "#94a3b8" }}>
+                          (Console trống — hãy dùng console.log(...) để in kết quả)
+                        </div>
+                      )}
                     </div>
                   )}
-                </div>
+                </>
               )}
 
               <div className="code-criteria-section">
@@ -1390,13 +1399,20 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
 
               <div style={{ marginTop: 20 }}>
                 <h3 style={{ margin: "0 0 10px", fontSize: 13 }}>Mã nguồn học viên đã viết (các file trong workspace)</h3>
-                <CodeEditorPane
-                  value={studentDisplayCode}
-                  readOnly
-                  height={320}
-                  label="Chế độ xem"
-                  workspaceName="STUDENT-CODE"
-                />
+                {isMobile ? (
+                  <PcOnlyInlineNotice
+                    title="Phần xem mã nguồn chi tiết chỉ dành cho PC"
+                    description="Trên điện thoại bạn vẫn có thể xem kết quả chấm tự động, giao diện trang web học viên và chấm điểm nhận xét. Vui lòng mở trên máy tính (PC / Laptop) để xem đầy đủ cây thư mục mã nguồn."
+                  />
+                ) : (
+                  <CodeEditorPane
+                    value={studentDisplayCode}
+                    readOnly
+                    height={320}
+                    label="Chế độ xem"
+                    workspaceName="STUDENT-CODE"
+                  />
+                )}
               </div>
             </section>
           )}

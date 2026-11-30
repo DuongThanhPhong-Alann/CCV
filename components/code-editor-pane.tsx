@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useIsMobile } from "@/components/pc-only-notice";
 import {
   createFileId,
   detectFileLanguage,
@@ -90,8 +91,13 @@ export default function CodeEditorPane({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
   const [fileError, setFileError] = useState("");
+  const isMobile = useIsMobile();
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
   const [sidebarOpen, setSidebarOpen] = useState(true);
+
+  useEffect(() => {
+    setSidebarOpen(!isMobile);
+  }, [isMobile]);
 
   const effectiveActiveId = files.some((f) => f.id === activeFileId)
     ? activeFileId
@@ -116,6 +122,7 @@ export default function CodeEditorPane({
       const current = base.length > 0 ? base : files.map((f) => f.id);
       return current.includes(fileId) ? current : [...current, fileId];
     });
+    if (isMobile) setSidebarOpen(false);
   };
 
   const closeTab = (fileId: string) => {
@@ -238,24 +245,45 @@ export default function CodeEditorPane({
           </button>
         </div>
 
+        {/* Mobile Backdrop for Explorer Drawer */}
+        {sidebarOpen && isMobile && (
+          <div
+            className="vscode-explorer-backdrop"
+            aria-hidden="true"
+            onClick={() => setSidebarOpen(false)}
+          />
+        )}
+
         {/* Explorer Sidebar */}
         {sidebarOpen && (
           <aside className="vscode-explorer" aria-label="Trình quản lý file">
             <div className="vscode-explorer-header">
               <span>EXPLORER</span>
-              {!readOnly && (
-                <button
-                  type="button"
-                  className="vscode-new-file-btn"
-                  title="Tạo file mới (ví dụ: utils.js, theme.css)"
-                  onClick={() => {
-                    setCreatingFile(true);
-                    setFileError("");
-                  }}
-                >
-                  ＋ File
-                </button>
-              )}
+              <div className="vscode-explorer-head-actions">
+                {!readOnly && (
+                  <button
+                    type="button"
+                    className="vscode-new-file-btn"
+                    title="Tạo file mới (ví dụ: utils.js, theme.css)"
+                    onClick={() => {
+                      setCreatingFile(true);
+                      setFileError("");
+                    }}
+                  >
+                    ＋ File
+                  </button>
+                )}
+                {isMobile && (
+                  <button
+                    type="button"
+                    className="vscode-explorer-close-btn"
+                    aria-label="Đóng Explorer"
+                    onClick={() => setSidebarOpen(false)}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="vscode-folder-row">
@@ -437,7 +465,9 @@ export default function CodeEditorPane({
         <div className="vscode-status-left">
           <span>📄 {activeFile?.name ?? "index.html"}</span>
           <span>· {files.length} files</span>
-          {!readOnly && onRunShortcut && <span>· Ctrl+Enter Run · Ctrl+S Lưu</span>}
+          {!readOnly && onRunShortcut && (
+            <span className="vscode-shortcut-status">· Ctrl+Enter Run · Ctrl+S Lưu</span>
+          )}
         </div>
         <div className="vscode-status-right">
           <span>Ln {cursorPos.line}, Col {cursorPos.col}</span>

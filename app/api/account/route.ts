@@ -1,6 +1,6 @@
 import { ObjectId } from "mongodb";
 import { getServerSession } from "next-auth";
-import { findAppDocument, patchAppDocument, type AppDocument } from "@/lib/app-data";
+import { findAppDocument, patchAppDocument, runAfterResponse, type AppDocument } from "@/lib/app-data";
 import { authOptions } from "@/lib/auth-options";
 import { findAvatarOption, resolveUserAvatar } from "@/lib/avatars";
 import { getDatabase } from "@/lib/mongodb";
@@ -40,7 +40,11 @@ export async function GET() {
           image: userDoc.image,
         });
         if (!storedOption || userDoc.image !== image) {
-          await patchAppDocument("users", session.user.id, { image }, {});
+          const userId = session.user.id;
+          const nextImage = image;
+          runAfterResponse(async () => {
+            await patchAppDocument("users", userId, { image: nextImage }, {});
+          });
         }
       }
     } catch {

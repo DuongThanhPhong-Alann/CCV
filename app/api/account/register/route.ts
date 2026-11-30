@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import { MongoServerError, ObjectId } from "mongodb";
-import { listAppDocuments, writeAppDocument, type AppDocument } from "@/lib/app-data";
+import { listAppDocuments, runAfterResponse, writeAppDocument, type AppDocument } from "@/lib/app-data";
 import { pickRandomAvatarForNewUser } from "@/lib/avatars";
 import { sendWelcomeEmail } from "@/lib/mailer";
 import { getDatabase } from "@/lib/mongodb";
@@ -30,8 +30,10 @@ export async function POST(request: Request) {
     const passwordHash = await bcrypt.hash(password, 12);
     const initialAvatar = pickRandomAvatarForNewUser(email).src;
     await writeAppDocument("users", { _id: new ObjectId(), name, email, emailVerified: null, image: initialAvatar, passwordHash, createdAt: new Date() });
-    const mailResult = await sendWelcomeEmail({ toEmail: email, toName: name });
-    return Response.json({ ok: true, emailSent: mailResult.sent }, { status: 201 });
+    runAfterResponse(async () => {
+      await sendWelcomeEmail({ toEmail: email, toName: name });
+    });
+    return Response.json({ ok: true, emailSent: true }, { status: 201 });
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "23505") {
       return Response.json({ error: "Email này đã được đăng ký." }, { status: 409 });

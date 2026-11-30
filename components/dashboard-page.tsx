@@ -1,15 +1,12 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
-import { signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import AccountAvatarButton from "@/components/account-avatar-button";
+import AppTopbar from "@/components/app-topbar";
 import AuthCheckLoader from "@/components/auth-check-loader";
 import BoxesLoader from "@/components/boxes-loader";
-import ThemeToggle from "@/components/theme-toggle";
-import TopNavGlass from "@/components/top-nav-glass";
+import { isMobileViewport, PcOnlyModal, useIsMobile } from "@/components/pc-only-notice";
 import { isActivityAdminEmail } from "@/lib/activity-types";
 import { readJsonResponse } from "@/lib/read-json-response";
 import {
@@ -24,6 +21,7 @@ type DiagramSummary = { id: string; name: string; entityCount: number; relationC
 
 export default function DashboardPage() {
   const router = useRouter();
+  const isMobile = useIsMobile();
   const [account, setAccount] = useState<Account | null>(null);
   const [diagrams, setDiagrams] = useState<DiagramSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -33,21 +31,26 @@ export default function DashboardPage() {
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
+  const [pcOnlyOpen, setPcOnlyOpen] = useState(false);
 
   const loadDashboard = async () => {
     setLoading(true);
     setError("");
     try {
-      const accountResponse = await fetch("/api/account", { cache: "no-store" });
-      if (accountResponse.status === 401) { router.replace("/login"); return; }
-      const accountResult = await readJsonResponse<{ error?: string; user?: Account }>(accountResponse);
+      const [accountResponse, diagramsResponse] = await Promise.all([
+        fetch("/api/account", { cache: "no-store" }),
+        fetch("/api/diagrams", { cache: "no-store" }),
+      ]);
+      if (accountResponse.status === 401 || diagramsResponse.status === 401) { router.replace("/login"); return; }
+      const [accountResult, diagramsResult] = await Promise.all([
+        readJsonResponse<{ error?: string; user?: Account }>(accountResponse),
+        readJsonResponse<{ error?: string; diagrams?: DiagramSummary[] }>(diagramsResponse),
+      ]);
       if (!accountResponse.ok) throw new Error(accountResult.error || "Không thể kiểm tra tài khoản.");
       if (!accountResult.user) throw new Error("Máy chủ chưa trả về thông tin tài khoản.");
       setAccount(accountResult.user);
       cacheAccountName(accountResult.user.email, accountResult.user.name);
 
-      const diagramsResponse = await fetch("/api/diagrams", { cache: "no-store" });
-      const diagramsResult = await readJsonResponse<{ error?: string; diagrams?: DiagramSummary[] }>(diagramsResponse);
       if (!diagramsResponse.ok) throw new Error(diagramsResult.error || "Không thể tải sơ đồ.");
       setDiagrams(diagramsResult.diagrams ?? []);
     } catch (loadError) {
@@ -112,18 +115,12 @@ export default function DashboardPage() {
   }
 
   return <main className="dashboard-page">
-    <header className="dashboard-topbar">
-      <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
-        <Link className="dashboard-brand" href="/"><Image src="/erd-draw-logo.png" alt="ERD Draw" width={144} height={96} priority unoptimized /></Link>
-        <TopNavGlass active="diagrams" showActivity={isActivityAdminEmail(account?.email)} />
-      </div>
-      <div className="dashboard-user">
-        <ThemeToggle />
-        <AccountAvatarButton account={account} onUpdated={(image) => setAccount((prev) => (prev ? { ...prev, image } : prev))} />
-        <div className="user-details"><strong>{account?.name || "Tài khoản"}</strong><span>{account?.email}</span></div>
-        <button type="button" onClick={() => void signOut({ callbackUrl: "/login" })}>Đăng xuất</button>
-      </div>
-    </header>
+    <AppTopbar
+      active="diagrams"
+      account={account}
+      showActivity={isActivityAdminEmail(account?.email)}
+      onAvatarUpdated={(image) => setAccount((prev) => (prev ? { ...prev, image } : prev))}
+    />
     <section className="dashboard-content">
       <div className="dashboard-heading">
         <div>
@@ -143,11 +140,20 @@ export default function DashboardPage() {
       {error && <div className="dashboard-error" role="alert"><span>{error}</span><button type="button" onClick={() => setError("")}>Đóng</button></div>}
       {diagrams.length > 0 ? <div className="diagram-grid">{diagrams.map((diagram) => (
         <article className="diagram-card" key={diagram.id}>
-          <Link className="diagram-card-open" href={`/diagrams/${diagram.id}`}>
+          <Link
+            className="diagram-card-open"
+            href={`/diagrams/${diagram.id}`}
+            onClick={(event) => {
+              if (diagram.taskId && (isMobile || isMobileViewport())) {
+                event.preventDefault();
+                setPcOnlyOpen(true);
+              }
+            }}
+          >
             <div className="diagram-preview"><span className="preview-entity preview-one"><i /><i /><i /></span><span className="preview-entity preview-two"><i /><i /></span><span className="preview-link" /></div>
             <div className="diagram-card-title"><h2>{diagram.name}</h2><span className="card-arrow">↗</span></div>
-            {diagram.taskId && <span className="diagram-task-badge">BÀI TẬP</span>}
-            <div style={{display:"flex",gap:6,marginTop:8,marginBottom:4}}>
+            {diagram.taskId && <span className="diagram-task-badge">BÀI TẬP ERD</span>}
+            <div className="diagram-card-stats">
               <span className="card-stat card-stat-tables">🗂 {diagram.entityCount} bảng</span>
               <span className="card-stat card-stat-relations">🔗 {diagram.relationCount} quan hệ</span>
             </div>
@@ -158,6 +164,12 @@ export default function DashboardPage() {
       ))}</div> : <section className="dashboard-empty"><div className="empty-illustration"><span /><span /><span /><i /></div><h2>Bạn chưa có sơ đồ nào</h2><p>Tạo sơ đồ mới và đặt tên trước khi bắt đầu thiết kế.</p><button type="button" className="create-diagram-button" onClick={() => { setNewName(""); setError(""); setShowCreate(true); }}>＋ Tạo sơ đồ đầu tiên</button></section>}
       <footer className="dashboard-footer"><span className="status-indicator" /> Sơ đồ của bạn được lưu tự động trên MongoDB.</footer>
     </section>
+
+    <PcOnlyModal
+      open={pcOnlyOpen}
+      onClose={() => setPcOnlyOpen(false)}
+      featureName="Bài tập ERD"
+    />
 
     {showCreate && <div className="create-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowCreate(false); }}><section className="create-dialog" role="dialog" aria-modal="true" aria-labelledby="create-title">
       <button className="create-close" type="button" aria-label="Đóng" onClick={() => setShowCreate(false)}>×</button><div className="create-dialog-icon">＋</div><h2 id="create-title">Đặt tên sơ đồ mới</h2><p>Tên này sẽ hiển thị trong danh sách và trên màn hình thiết kế.</p>

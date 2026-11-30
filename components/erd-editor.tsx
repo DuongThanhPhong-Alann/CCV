@@ -7,6 +7,7 @@ import { signOut } from "next-auth/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent, ReactNode, WheelEvent as ReactWheelEvent } from "react";
 import BoxesLoader from "@/components/boxes-loader";
+import { PcOnlyNoticeCard, useIsMobile } from "@/components/pc-only-notice";
 import ThemeToggle from "@/components/theme-toggle";
 import { readJsonResponse } from "@/lib/read-json-response";
 
@@ -418,6 +419,7 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
   const [relations, setRelations] = useState<Relation[]>([]);
   const [decorations, setDecorations] = useState<Decoration[]>([]);
   const [mode, setMode] = useState<ToolMode>("select");
+  const isMobile = useIsMobile();
   const [relationType, setRelationType] = useState("1 : N");
   const [linkPreview, setLinkPreview] = useState<LinkPreview | null>(null);
   const [relationMessage, setRelationMessage] = useState("");
@@ -918,13 +920,34 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
     </div>;
   }
 
+  if (isMobile && taskId) {
+    return (
+      <main className="tasks-page">
+        <header className="topbar">
+          <div className="brand-lockup">
+            <Link className="brand-logo-frame" href="/" aria-label="Về trang chủ">
+              <Image className="brand-logo" src="/erd-draw-logo.png" alt="ERD Draw" width={144} height={96} priority unoptimized />
+            </Link>
+            <Link className="mobile-back-home" href="/">← Trang chủ</Link>
+          </div>
+          <div className="topbar-right">
+            <ThemeToggle />
+            <button className="logout-button" type="button" onClick={() => void signOut({ callbackUrl: "/login" })}>Đăng xuất</button>
+          </div>
+        </header>
+        <PcOnlyNoticeCard featureName="Bài tập ERD" />
+      </main>
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-lockup">
-          <div className="brand-logo-frame">
+          <Link className="brand-logo-frame" href="/" aria-label="Về danh sách sơ đồ">
             <Image className="brand-logo" src="/erd-draw-logo.png" alt="ERD Draw" width={144} height={96} priority unoptimized />
-          </div>
+          </Link>
+          <Link className="mobile-back-home" href="/">← Sơ đồ</Link>
           <span className="brand-divider" />
           <div className="breadcrumb"><Link href="/">Sơ đồ của tôi</Link><Icon name="chevron" size={14} /><strong>{projectName}</strong></div>
         </div>
@@ -1244,8 +1267,8 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
           <span>{exportHint}</span>
           <span className="status-divider" />
           <span>{relations.length} quan hệ</span>
-          <span className="status-divider" />
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 9 }}>
+          <span className="status-divider status-legend-sep" />
+          <span className="status-legend" style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 9 }}>
             <span className="legend-pk" style={{ color: "#854d0e", fontWeight: 700 }}>● Bảng PK (Vàng)</span>
             <span className="legend-fk" style={{ color: "#9a3412", fontWeight: 700 }}>● Bảng FK (Đồng)</span>
             <span style={{ color: "#16a34a", fontWeight: 700 }}>● 1:1 (Xanh lá)</span>

@@ -1,7 +1,47 @@
 import { ObjectId } from "mongodb";
 import type { Document } from "mongodb";
+import { after } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { getDatabase } from "@/lib/mongodb";
+
+const BACKGROUND_FLUSH_COOLDOWN_MS = 30_000;
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __erdAppDataSyncState:
+    | {
+        lastFlushAt: Partial<Record<AppCollection, number>>;
+        inFlightFlush: Partial<Record<AppCollection, Promise<boolean>>>;
+        hasPendingOutbox: Partial<Record<AppCollection, boolean>>;
+      }
+    | undefined;
+}
+
+function getSyncState() {
+  if (!globalThis.__erdAppDataSyncState) {
+    globalThis.__erdAppDataSyncState = {
+      lastFlushAt: {},
+      inFlightFlush: {},
+      hasPendingOutbox: {},
+    };
+  }
+  return globalThis.__erdAppDataSyncState;
+}
+
+export function runAfterResponse(task: () => Promise<void>) {
+  const safeTask = async () => {
+    try {
+      await task();
+    } catch (error) {
+      primaryError("Background task failed.", error);
+    }
+  };
+  try {
+    after(safeTask);
+  } catch {
+    void Promise.resolve().then(safeTask);
+  }
+}
 
 export type AppCollection = "users" | "diagrams" | "tasks";
 export type AppDocument = { _id: ObjectId; _revision?: number; [key: string]: unknown };
@@ -150,6 +190,7 @@ function primaryError(message: string, error: unknown) {
 async function saveOutbox(entry: OutboxDoc) {
   try {
     await getDatabase().collection<OutboxDoc>("app_sync_outbox").replaceOne({ _id: entry._id }, entry, { upsert: true });
+    getSyncState().hasPendingOutbox[entry.collection] = true;
   } catch (error) {
     primaryError(`Could not queue ${entry.operation} for ${entry.collection}/${entry.id}.`, error);
     throw error;
@@ -229,7 +270,31 @@ async function flushOutbox(collection: AppCollection) {
   } catch (error) {
     primaryError(`Could not read pending MongoDB mirror records for ${collection}.`, error);
   }
+  getSyncState().hasPendingOutbox[collection] = false;
   return primaryChanged;
+}
+
+function runFlushDeduplicated(collection: AppCollection): Promise<boolean> {
+  const state = getSyncState();
+  const existing = state.inFlightFlush[collection];
+  if (existing) return existing;
+  state.lastFlushAt[collection] = Date.now();
+  const task = flushOutbox(collection).finally(() => {
+    delete state.inFlightFlush[collection];
+  });
+  state.inFlightFlush[collection] = task;
+  return task;
+}
+
+function scheduleBackgroundFlush(collection: AppCollection) {
+  const state = getSyncState();
+  const lastAt = state.lastFlushAt[collection] ?? 0;
+  if (state.inFlightFlush[collection] || Date.now() - lastAt < BACKGROUND_FLUSH_COOLDOWN_MS) {
+    return;
+  }
+  runAfterResponse(async () => {
+    await runFlushDeduplicated(collection);
+  });
 }
 
 async function upsertPrimary(collection: AppCollection, document: AppDocument, mongoSynced = false, minimumRevision = 0) {
@@ -297,9 +362,12 @@ async function readPrimaryList(collection: AppCollection, filters: AppFilters, l
     if (error) throw error;
     return (data ?? []).map((row: any) => fromRow(row as RecordRow));
   };
-  const result = await queryPrimary();
-  if (await flushOutbox(collection)) return await queryPrimary();
-  return result;
+  if (getSyncState().hasPendingOutbox[collection]) {
+    await runFlushDeduplicated(collection);
+  } else {
+    scheduleBackgroundFlush(collection);
+  }
+  return await queryPrimary();
 }
 
 export async function findAppDocument<T extends AppDocument>(
@@ -309,14 +377,14 @@ export async function findAppDocument<T extends AppDocument>(
 ) {
   try {
     const client = getSupabaseClient();
+    if (getSyncState().hasPendingOutbox[collection]) {
+      await runFlushDeduplicated(collection);
+    } else {
+      scheduleBackgroundFlush(collection);
+    }
     const { data, error } = await client.from(collection).select("_id,document,revision").eq("_id", id).eq("deleted", false).maybeSingle();
     if (error) throw error;
-    const changed = await flushOutbox(collection);
-    if (!changed) return data ? fromRow(data as RecordRow) as T : null;
-    const { data: refreshed, error: refreshError } = await client.from(collection).select("_id,document,revision")
-      .eq("_id", id).eq("deleted", false).maybeSingle();
-    if (refreshError) throw refreshError;
-    return refreshed ? fromRow(refreshed as RecordRow) as T : null;
+    return data ? fromRow(data as RecordRow) as T : null;
   } catch (error) {
     primaryError(`Supabase read failed for ${collection}/${id}; using MongoDB.`, error);
     return fromMongo<T>(await mongoFallback());
@@ -342,7 +410,9 @@ export async function writeAppDocument(collection: AppCollection, document: AppD
   let primaryRevision = 0;
   let primaryFailure: unknown;
   try {
-    await flushOutbox(collection);
+    if (getSyncState().hasPendingOutbox[collection]) {
+      await runFlushDeduplicated(collection);
+    }
     primaryRevision = await upsertPrimary(collection, document);
   } catch (error) {
     primaryFailure = error;
@@ -353,10 +423,27 @@ export async function writeAppDocument(collection: AppCollection, document: AppD
     throw primaryFailure;
   }
 
+  if (primaryRevision) {
+    const revisionToMirror = primaryRevision;
+    runAfterResponse(async () => {
+      try {
+        const mirrored = await mirrorToMongo(collection, document, revisionToMirror);
+        if (!mirrored) return;
+        const { error } = await getSupabaseClient().from(collection).update({ mongo_synced: true })
+          .eq("_id", id).eq("revision", revisionToMirror).eq("deleted", false);
+        if (error) primaryError(`Could not confirm MongoDB mirror for ${collection}/${id}.`, error);
+        else await clearOutbox(collection, id);
+      } catch (error) {
+        primaryError(`MongoDB mirror write failed for ${collection}/${id}.`, error);
+      }
+    });
+    return { primary: true, secondary: true };
+  }
+
   let mongoFailure: unknown;
-  let mongoRevision = primaryRevision;
+  let mongoRevision = 0;
   try {
-    if (!mongoRevision) mongoRevision = await nextMongoRevision(collection, document._id);
+    mongoRevision = await nextMongoRevision(collection, document._id);
     const mirrored = await mirrorToMongo(collection, document, mongoRevision);
     if (!mirrored) throw new Error(`MongoDB has a newer revision of ${collection}/${id}.`);
   } catch (error) {
@@ -364,15 +451,6 @@ export async function writeAppDocument(collection: AppCollection, document: AppD
     primaryError(`MongoDB mirror write failed for ${collection}/${id}.`, error);
   }
 
-  if (primaryRevision) {
-    if (!mongoFailure) {
-      const { error } = await getSupabaseClient().from(collection).update({ mongo_synced: true })
-        .eq("_id", id).eq("revision", primaryRevision).eq("deleted", false);
-      if (error) primaryError(`Could not confirm MongoDB mirror for ${collection}/${id}.`, error);
-      else await clearOutbox(collection, id);
-    }
-    return { primary: true, secondary: !mongoFailure };
-  }
   if (!mongoFailure) {
     await saveOutbox({ _id: `${collection}:${id}`, collection, id, operation: "upsert", data: plainData(document), revision: mongoRevision, createdAt: new Date() });
     return { primary: false, secondary: true };
@@ -409,7 +487,9 @@ export async function patchAppDocument(
   let primaryErrorValue: unknown;
   try {
     const client = getSupabaseClient();
-    await flushOutbox(collection);
+    if (getSyncState().hasPendingOutbox[collection]) {
+      await runFlushDeduplicated(collection);
+    }
     const { data: currentRow, error: readError } = await client.from(collection).select("_id,document,revision").eq("_id", id).eq("deleted", false).maybeSingle();
     if (readError) throw readError;
     if (!currentRow) return { updated: false, primary: true, document: null };
@@ -423,15 +503,17 @@ export async function patchAppDocument(
     if (error) throw error;
     if (!data) return { updated: false, primary: true, document: current };
     const saved = fromRow(data as RecordRow);
-    try {
-      const mirrored = await mirrorToMongo(collection, saved, revision);
-      if (!mirrored) throw new Error(`MongoDB has a newer revision of tasks/${id}.`);
-      const { error: markError } = await client.from(collection).update({ mongo_synced: true })
-        .eq("_id", id).eq("revision", revision).eq("deleted", false);
-      if (markError) throw markError;
-    } catch (error) {
-      primaryError(`MongoDB mirror update failed for ${collection}/${id}.`, error);
-    }
+    runAfterResponse(async () => {
+      try {
+        const mirrored = await mirrorToMongo(collection, saved, revision);
+        if (!mirrored) return;
+        const { error: markError } = await client.from(collection).update({ mongo_synced: true })
+          .eq("_id", id).eq("revision", revision).eq("deleted", false);
+        if (markError) throw markError;
+      } catch (error) {
+        primaryError(`MongoDB mirror update failed for ${collection}/${id}.`, error);
+      }
+    });
     return { updated: true, primary: true, document: saved };
   } catch (error) {
     primaryErrorValue = error;
@@ -483,6 +565,22 @@ export async function deleteAppDocument(collection: AppCollection, id: string) {
     primaryError(`Supabase delete failed for ${collection}/${id}; deleting from MongoDB.`, error);
   }
 
+  if (primarySucceeded) {
+    runAfterResponse(async () => {
+      try {
+        const mongoCollection = getDatabase().collection(collection);
+        const objectId = new ObjectId(id);
+        await mongoCollection.deleteOne({ _id: objectId });
+        const { error } = await getSupabaseClient().from(collection).delete().eq("_id", id).eq("deleted", true);
+        if (error) primaryError(`Could not clear delete tombstone for ${collection}/${id}.`, error);
+        else await clearOutbox(collection, id);
+      } catch (error) {
+        primaryError(`MongoDB mirror delete failed for ${collection}/${id}.`, error);
+      }
+    });
+    return { primary: true, secondary: true };
+  }
+
   let mongoFailure: unknown;
   let mongoRevision = nextRevision(0);
   try {
@@ -495,14 +593,6 @@ export async function deleteAppDocument(collection: AppCollection, id: string) {
     primaryError(`MongoDB mirror delete failed for ${collection}/${id}.`, error);
   }
 
-  if (primarySucceeded) {
-    if (!mongoFailure) {
-      const { error } = await getSupabaseClient().from(collection).delete().eq("_id", id).eq("deleted", true);
-      if (error) primaryError(`Could not clear delete tombstone for ${collection}/${id}.`, error);
-      else await clearOutbox(collection, id);
-    }
-    return { primary: true, secondary: !mongoFailure };
-  }
   if (!mongoFailure) {
     await saveOutbox({ _id: `${collection}:${id}`, collection, id, operation: "delete", revision: mongoRevision, createdAt: new Date() });
     return { primary: false, secondary: true };

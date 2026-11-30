@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { signIn } from "next-auth/react";
+import { getSession, signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import AuthCheckLoader from "@/components/auth-check-loader";
@@ -16,7 +16,7 @@ import {
   markSessionActive,
 } from "@/lib/session-activity";
 
-const MIN_LOGIN_ANIMATION_MS = 1600;
+const GREETING_ANIMATION_MS = 400;
 
 export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   const router = useRouter();
@@ -42,7 +42,6 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const startedAt = Date.now();
     const initialKnownName = isRegister
       ? name.trim()
       : getCachedAccountName(email) || "";
@@ -51,6 +50,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
     setTimeoutNotice(false);
     setLoaderName(initialKnownName);
     setCheckingPhase("checking");
+    router.prefetch("/");
 
     try {
       if (isRegister) {
@@ -66,19 +66,15 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       if (!result?.ok || result.error) throw new Error(isRegister ? "Tạo tài khoản xong nhưng chưa đăng nhập được. Hãy thử đăng nhập." : "Email hoặc mật khẩu chưa đúng.");
 
       let resolvedName = initialKnownName;
-      try {
-        const accountRes = await fetch("/api/account", { cache: "no-store" });
-        if (accountRes.ok) {
-          const accountData = await readJsonResponse<{
-            user?: { name?: string | null; email?: string | null };
-          }>(accountRes);
-          if (accountData.user?.name?.trim()) {
-            resolvedName = accountData.user.name.trim();
+      if (!resolvedName) {
+        try {
+          const session = await getSession();
+          if (session?.user?.name?.trim()) {
+            resolvedName = session.user.name.trim();
           }
-          cacheAccountName(accountData.user?.email || email, resolvedName);
+        } catch {
+          // fallback to email prefix
         }
-      } catch {
-        // fallback to initialKnownName
       }
       if (!resolvedName && email.includes("@")) {
         resolvedName = email.split("@")[0].trim();
@@ -87,21 +83,14 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
         cacheAccountName(email, resolvedName);
       }
 
-      const revealedNewName = Boolean(resolvedName && resolvedName !== initialKnownName);
-      const animAnchor = revealedNewName ? Date.now() : startedAt;
-
       markSessionActive(Date.now());
       markPostLoginTransition(resolvedName);
       setLoaderName(resolvedName);
       setCheckingPhase("entering");
 
-      const elapsed = Date.now() - animAnchor;
-      if (elapsed < MIN_LOGIN_ANIMATION_MS) {
-        await new Promise((resolve) => window.setTimeout(resolve, MIN_LOGIN_ANIMATION_MS - elapsed));
-      }
+      await new Promise((resolve) => window.setTimeout(resolve, GREETING_ANIMATION_MS));
 
       router.replace("/");
-      router.refresh();
     } catch (submitError) {
       setCheckingPhase("idle");
       setLoaderName("");

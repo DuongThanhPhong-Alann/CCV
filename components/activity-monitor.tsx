@@ -1,15 +1,11 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
-import { signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import AccountAvatarButton from "@/components/account-avatar-button";
+import AppTopbar from "@/components/app-topbar";
 import BoxesLoader from "@/components/boxes-loader";
 import IosCheckbox from "@/components/ios-checkbox";
-import ThemeToggle from "@/components/theme-toggle";
-import TopNavGlass from "@/components/top-nav-glass";
 import type {
   ActivityKind,
   ActivitySegment,
@@ -369,31 +365,17 @@ export default function ActivityMonitor() {
 
   return (
     <main className="tasks-page">
-      <header className="dashboard-topbar">
-        <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
-          <Link className="dashboard-brand" href="/">
-            <Image src="/erd-draw-logo.png" alt="ERD Draw" width={144} height={96} priority unoptimized />
-          </Link>
-          <TopNavGlass active="activity" showActivity />
-        </div>
-        <div className="dashboard-user">
-          <ThemeToggle />
-          <AccountAvatarButton
-            account={account}
-            onUpdated={(image) => {
-              setAccount((prev) => (prev ? { ...prev, image } : prev));
-              setAccounts((prev) =>
-                prev.map((u) => (u.isSelf ? { ...u, image } : u)),
-              );
-            }}
-          />
-          <div className="user-details">
-            <strong>{account?.name || "Tài khoản"}</strong>
-            <span>{account?.email}</span>
-          </div>
-          <button type="button" onClick={() => void signOut({ callbackUrl: "/login" })}>Đăng xuất</button>
-        </div>
-      </header>
+      <AppTopbar
+        active="activity"
+        account={account}
+        showActivity
+        onAvatarUpdated={(image) => {
+          setAccount((prev) => (prev ? { ...prev, image } : prev));
+          setAccounts((prev) =>
+            prev.map((u) => (u.isSelf ? { ...u, image } : u)),
+          );
+        }}
+      />
 
       <section className="tasks-content activity-content">
         <div className="tasks-heading">
