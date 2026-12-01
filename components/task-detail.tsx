@@ -14,6 +14,8 @@ import {
   localDateTimeInputToIso,
 } from "@/components/due-date-control";
 import ErdNormalFormCard from "@/components/erd-normal-form-card";
+import ErdSolutionStudio from "@/components/erd-solution-studio";
+import ErdSolutionViewer, { ErdSolutionLockedDialog } from "@/components/erd-solution-viewer";
 import MultiRecipientPicker, { type RecipientAccount } from "@/components/multi-recipient-picker";
 import { PcOnlyNoticeCard, useIsMobile } from "@/components/pc-only-notice";
 import { isActivityAdminEmail } from "@/lib/activity-types";
@@ -61,6 +63,9 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
   const [assignStartAtLocal, setAssignStartAtLocal] = useState("");
   const [assignDueAtLocal, setAssignDueAtLocal] = useState("");
   const [returnAssignee, setReturnAssignee] = useState("");
+  const [solutionStudioOpen, setSolutionStudioOpen] = useState(false);
+  const [solutionViewOpen, setSolutionViewOpen] = useState(false);
+  const [solutionLockedOpen, setSolutionLockedOpen] = useState(false);
 
   const loadTask = async () => {
     setLoading(true);
@@ -253,7 +258,21 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
     ? submission.normalForm ?? analyzeErdNormalForm(submission.entities ?? [], submission.relations ?? [])
     : null;
   const state = statusLabel(task);
+  const hasSolution = Boolean(task.hasSolution || (task.solution && task.solution.entities.length > 0));
+  const canViewSolution = Boolean(isCreator || (task.canViewSolution ?? (submission && task.grade)));
   const entityNames = new Map((submission?.entities ?? []).map((entity) => [entity.id ?? "", entity.name || "Bảng chưa đặt tên"]));
+
+  const handleOpenSolution = () => {
+    if (!isCreator && !canViewSolution) {
+      setSolutionLockedOpen(true);
+      return;
+    }
+    if (!task.solution || task.solution.entities.length === 0) {
+      setAssignmentNotice("Giảng viên chưa cập nhật lời giải mẫu cho bài tập này.");
+      return;
+    }
+    setSolutionViewOpen(true);
+  };
 
   return <main className="task-detail-page">
     <AppTopbar
@@ -325,6 +344,76 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
             <small>{task.assignedToEmail || "Đề trong kho · Chưa giao"}</small>
           </div>
         </div>
+
+        {/* Dedicated Solution Studio CTA for Creator */}
+        {isCreator && (
+          <section className="erd-solution-cta-card">
+            <div className="erd-solution-cta-copy">
+              <span className="dashboard-eyebrow">ĐÁP ÁN MẪU (SQL / SUPABASE → ERD TỰ ĐỘNG)</span>
+              <h2>
+                {hasSolution && task.solution
+                  ? `Đã thiết lập lời giải mẫu (${task.solution.entities.length} bảng · ${task.solution.relations.length} quan hệ)`
+                  : "Thiết lập lời giải mẫu bằng câu lệnh SQL / Supabase"}
+              </h2>
+              <p>
+                {hasSolution
+                  ? "Học viên chỉ xem được đáp án mẫu sau khi đã nộp bài và được bạn chấm điểm."
+                  : "Dán câu lệnh CREATE TABLE / ALTER TABLE từ SQL hoặc Supabase — hệ thống sẽ tự động tạo bảng, khóa chính, khóa ngoại, ràng buộc và các mối quan hệ."}
+              </p>
+            </div>
+            <div className="erd-solution-cta-actions">
+              {hasSolution && task.solution && (
+                <button
+                  type="button"
+                  className="erd-solution-btn is-unlocked is-lg"
+                  onClick={() => setSolutionViewOpen(true)}
+                >
+                  👁 Coi lời giải mẫu
+                </button>
+              )}
+              <button
+                type="button"
+                className="create-diagram-button"
+                disabled={busy}
+                onClick={() => setSolutionStudioOpen(true)}
+              >
+                {hasSolution ? "✏️ Sửa lời giải từ SQL" : "✨ Tạo lời giải từ SQL / Supabase"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* Solution Access CTA for Student (always visible; shows lock notice before graded) */}
+        {!isCreator && !lockedForAssignee && task.status !== "declined" && (
+          <section className="erd-solution-cta-card">
+            <div className="erd-solution-cta-copy">
+              <span className="dashboard-eyebrow">LỜI GIẢI MẪU TỪ NGƯỜI GIAO ĐỀ</span>
+              <h2>
+                {canViewSolution
+                  ? hasSolution
+                    ? "Đã mở khóa lời giải mẫu ERD"
+                    : "Bài đã được chấm điểm"
+                  : "Đáp án mẫu đang tạm khóa"}
+              </h2>
+              <p>
+                {canViewSolution
+                  ? hasSolution
+                    ? "Bạn đã nộp bài và có điểm — có thể xem sơ đồ ERD đáp án mẫu, ràng buộc và mã SQL để đối chiếu."
+                    : "Giảng viên chưa thêm lời giải mẫu cho bài tập này."
+                  : "Bạn chỉ coi được đáp án sau khi nộp bài và được người giao đề chấm điểm."}
+              </p>
+            </div>
+            <div className="erd-solution-cta-actions">
+              <button
+                type="button"
+                className={`erd-solution-btn is-lg ${canViewSolution ? "is-unlocked" : ""}`}
+                onClick={handleOpenSolution}
+              >
+                {canViewSolution ? "💡 Coi lời giải" : "🔒 Coi lời giải"}
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* Action Panel: Creator assigning draft */}
         {isCreator && task.status === "draft" && (
@@ -563,5 +652,77 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
         )}
       </article>
     </section>
+
+    {isCreator && (
+      <ErdSolutionStudio
+        open={solutionStudioOpen}
+        taskId={task.id}
+        taskTitle={task.title}
+        isDraft={task.status === "draft"}
+        initialSolution={task.solution ?? null}
+        onClose={() => setSolutionStudioOpen(false)}
+        onSaved={async (msg) => {
+          setAssignmentNotice(msg);
+          await loadTask();
+        }}
+      />
+    )}
+
+    <ErdSolutionLockedDialog
+      open={solutionLockedOpen}
+      hasSubmitted={Boolean(submission)}
+      hasGrade={Boolean(task.grade)}
+      onClose={() => setSolutionLockedOpen(false)}
+    />
+
+    {solutionViewOpen && task.solution && (
+      <div
+        className="export-backdrop"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setSolutionViewOpen(false);
+        }}
+      >
+        <section className="erd-sol-view-modal" role="dialog" aria-modal="true" aria-labelledby="task-sol-view-title">
+          <div className="nf-modal-top">
+            <div>
+              <span className="dashboard-eyebrow">ĐÁP ÁN MẪU ERD</span>
+              <h2 id="task-sol-view-title" style={{ margin: "2px 0 0", fontSize: 18 }}>
+                Lời giải mẫu: {task.title}
+              </h2>
+            </div>
+            <button
+              type="button"
+              className="export-close"
+              aria-label="Đóng"
+              onClick={() => setSolutionViewOpen(false)}
+            >
+              ✕
+            </button>
+          </div>
+          <ErdSolutionViewer solution={task.solution} />
+          <div className="nf-modal-footer">
+            {isCreator && (
+              <button
+                type="button"
+                className="code-secondary-button"
+                onClick={() => {
+                  setSolutionViewOpen(false);
+                  setSolutionStudioOpen(true);
+                }}
+              >
+                ✏️ Chỉnh sửa SQL lời giải
+              </button>
+            )}
+            <button
+              type="button"
+              className="create-diagram-button"
+              onClick={() => setSolutionViewOpen(false)}
+            >
+              Đóng
+            </button>
+          </div>
+        </section>
+      </div>
+    )}
   </main>;
 }

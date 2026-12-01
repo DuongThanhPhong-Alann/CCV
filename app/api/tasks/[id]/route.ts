@@ -5,6 +5,7 @@ import { currentOwnerId } from "@/lib/current-user";
 import { analyzeErdNormalForm, type ErdNormalFormReport } from "@/lib/erd-normal-form";
 import { isMailConfigured, sendDueDateUpdatedEmail, sendTaskGradedEmail, sendTasksAssignedEmail } from "@/lib/mailer";
 import { getDatabase } from "@/lib/mongodb";
+import { parseSqlToErd, type ErdSolution } from "@/lib/sql-to-erd";
 import {
   formatNotStartedError,
   isBeforeStartAt,
@@ -44,13 +45,68 @@ type AssignmentDoc = {
   acceptedAt?: Date;
   submission?: Snapshot;
   grade?: { score: number; feedback: string; gradedAt: Date; submissionVersion: number } | null;
+  solution?: ErdSolution | null;
   createdAt: Date;
   updatedAt: Date;
 };
 
-function serializeTask(task: AssignmentDoc & { _id: ObjectId }, maskLocked = false) {
+async function resolveEffectiveSolution(task: AssignmentDoc & { _id: ObjectId }): Promise<ErdSolution | null> {
+  // Prefer the source draft's solution when linked so updating the original draft always reflects immediately on all deliveries.
+  if (task.sourceTaskId) {
+    const source = await findAppDocument<AssignmentDoc & AppDocument>(
+      "tasks",
+      task.sourceTaskId.toString(),
+      () => getDatabase().collection<AssignmentDoc>("tasks").findOne({ _id: task.sourceTaskId }),
+    );
+    if (source) {
+      if (source.solution && Array.isArray(source.solution.entities) && source.solution.entities.length > 0) {
+        return source.solution;
+      }
+      if (source.solution === null) {
+        return null;
+      }
+    }
+  }
+  if (task.solution && Array.isArray(task.solution.entities) && task.solution.entities.length > 0) {
+    return task.solution;
+  }
+  // Fallback for legacy assigned tasks without sourceTaskId: match creator's draft by exact title & description
+  if (task.status !== "draft" && !task.sourceTaskId) {
+    const ownerDrafts = await listAppDocuments<AssignmentDoc & AppDocument>(
+      "tasks",
+      { ownerId: task.createdById.toString(), status: "draft" },
+      () =>
+        getDatabase()
+          .collection<AssignmentDoc>("tasks")
+          .find({ createdById: task.createdById, status: "draft", taskType: { $ne: "code" } })
+          .toArray(),
+    );
+    const matched = ownerDrafts.find(
+      (d) =>
+        d.taskType !== "code" &&
+        d.title.trim() === task.title.trim() &&
+        d.description.trim() === task.description.trim() &&
+        d.solution &&
+        Array.isArray(d.solution.entities) &&
+        d.solution.entities.length > 0,
+    );
+    if (matched?.solution) return matched.solution;
+  }
+  return null;
+}
+
+function serializeTask(
+  task: AssignmentDoc & { _id: ObjectId },
+  maskLocked = false,
+  solutionMeta?: { effectiveSolution: ErdSolution | null; isCreator: boolean },
+) {
   const startAt = toIsoDateString(task.startAt);
   const locked = maskLocked && task.status !== "draft" && task.status !== "declined" && isBeforeStartAt(startAt);
+  const effectiveSolution = solutionMeta?.effectiveSolution ?? null;
+  const hasSolution = Boolean(effectiveSolution && effectiveSolution.entities.length > 0);
+  const canViewSolution = Boolean(
+    solutionMeta?.isCreator || (!locked && task.submission && task.grade),
+  );
   return {
     id: task._id.toString(),
     title: task.title,
@@ -70,6 +126,9 @@ function serializeTask(task: AssignmentDoc & { _id: ObjectId }, maskLocked = fal
     acceptedAt: task.acceptedAt ?? null,
     submission: locked ? null : task.submission ?? null,
     grade: locked ? null : task.grade ?? null,
+    hasSolution,
+    canViewSolution,
+    solution: canViewSolution ? effectiveSolution : null,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -101,9 +160,10 @@ export async function GET(_request: Request, { params }: RouteContext) {
           } }).sort({ updatedAt: -1 }).toArray())
       : [];
     const deliveries = deduplicateTaskDeliveries(deliveriesRaw);
+    const effectiveSolution = await resolveEffectiveSolution(task);
     return Response.json({
       task: {
-        ...serializeTask(task, !isCreator),
+        ...serializeTask(task, !isCreator, { effectiveSolution, isCreator }),
         assignedCount: deliveries.length,
         deliveries: deliveries.map((delivery) => ({
           id: delivery._id.toString(),
@@ -143,6 +203,109 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     const taskId = new ObjectId(id);
     const action = body.action;
 
+    if (action === "updateSolution") {
+      if (!task.createdById.equals(ownerId)) {
+        return Response.json({ error: "Chỉ người tạo đề mới có thể thiết lập lời giải mẫu." }, { status: 403 });
+      }
+      const now = new Date();
+      let nextSolution: ErdSolution | null = null;
+      let warnings: string[] = [];
+      let stats: ReturnType<typeof parseSqlToErd>["stats"] | null = null;
+
+      if (body.solution !== null) {
+        const sql = typeof body.sql === "string" ? body.sql.trim() : "";
+        const note = typeof body.note === "string" ? body.note.trim().slice(0, 3000) : "";
+        if (!sql) {
+          return Response.json({ error: "Hãy nhập câu lệnh SQL / Supabase CREATE TABLE để tạo lời giải mẫu." }, { status: 400 });
+        }
+        if (sql.length > 200_000) {
+          return Response.json({ error: "Đoạn SQL lời giải mẫu vượt quá dung lượng cho phép." }, { status: 413 });
+        }
+        const parsed = parseSqlToErd(sql);
+        if (parsed.entities.length === 0) {
+          return Response.json(
+            {
+              error:
+                "Không tìm thấy câu lệnh CREATE TABLE hợp lệ nào trong đoạn SQL. Hãy kiểm tra lại cú pháp.",
+              warnings: parsed.warnings,
+            },
+            { status: 400 },
+          );
+        }
+        warnings = parsed.warnings;
+        stats = parsed.stats;
+        nextSolution = {
+          sql,
+          ...(note ? { note } : {}),
+          entities: parsed.entities,
+          relations: parsed.relations,
+          updatedAt: now.toISOString(),
+        };
+      }
+
+      const updated = await patchAppDocument(
+        "tasks",
+        taskId.toString(),
+        { solution: nextSolution, updatedAt: now },
+        { createdById: ownerId.toString() },
+      );
+      if (!updated.updated) {
+        return Response.json({ error: "Không thể lưu lời giải mẫu." }, { status: 409 });
+      }
+
+      // Always propagate solution changes across the source draft and ALL assigned deliveries
+      const rootDraftId = task.status === "draft" ? taskId : task.sourceTaskId ?? null;
+      let syncedDeliveriesCount = 0;
+
+      if (rootDraftId) {
+        // If edited from a delivery, keep the root draft in sync too
+        if (task.status !== "draft") {
+          await patchAppDocument(
+            "tasks",
+            rootDraftId.toString(),
+            { solution: nextSolution, updatedAt: now },
+            { createdById: ownerId.toString() },
+          );
+        }
+
+        const allCreatorTasks = await listAppDocuments<AssignmentDoc & AppDocument>(
+          "tasks",
+          { ownerId: ownerId.toString() },
+          () => getDatabase().collection<AssignmentDoc>("tasks").find({ createdById: ownerId }).toArray(),
+        );
+        const rootDraftIdStr = rootDraftId.toString();
+        const targets = allCreatorTasks.filter(
+          (d) =>
+            d.taskType !== "code" &&
+            d.status !== "draft" &&
+            !d._id.equals(taskId) &&
+            (d.sourceTaskId?.toString() === rootDraftIdStr ||
+              (!d.sourceTaskId &&
+                d.title.trim() === task.title.trim() &&
+                d.description.trim() === task.description.trim())),
+        );
+        await Promise.all(
+          targets.map((d) =>
+            patchAppDocument(
+              "tasks",
+              d._id.toString(),
+              { solution: nextSolution, updatedAt: d.updatedAt },
+              { createdById: ownerId.toString() },
+            ),
+          ),
+        );
+        syncedDeliveriesCount = targets.length;
+      }
+
+      return Response.json({
+        ok: true,
+        solution: nextSolution,
+        warnings,
+        stats,
+        syncedDeliveriesCount,
+      });
+    }
+
     if (action === "saveAsDraft") {
       if (!task.createdById.equals(ownerId)) return Response.json({ error: "Chỉ người giao bài mới có thể lưu đề vào kho." }, { status: 403 });
       if (task.status === "draft") return Response.json({ ok: true, id: taskId.toString() });
@@ -156,6 +319,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
         createdByName: task.createdByName,
         createdByEmail: task.createdByEmail,
         status: "draft",
+        ...(task.solution ? { solution: task.solution } : {}),
         createdAt: now,
         updatedAt: now,
       });
@@ -205,6 +369,7 @@ export async function PATCH(request: Request, { params }: RouteContext) {
           assignedToEmail: recipient.email,
           sourceTaskId: taskId,
           status: "invited",
+          ...(task.solution ? { solution: task.solution } : {}),
           ...(parsedSchedule.startAt ? { startAt: parsedSchedule.startAt } : {}),
           ...(parsedSchedule.dueAt ? { dueAt: parsedSchedule.dueAt } : {}),
           createdAt: now,

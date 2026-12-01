@@ -28,6 +28,7 @@ type AssignmentDoc = {
   diagramId?: ObjectId;
   submission?: { version: number; submittedAt: Date };
   grade?: { score: number; feedback: string; gradedAt: Date; submissionVersion: number } | null;
+  solution?: { entities?: unknown[] } | null;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -53,6 +54,7 @@ function serializeTask(task: AssignmentDoc & { _id: ObjectId }, maskLocked = fal
     diagramId: locked ? null : task.diagramId?.toString() ?? null,
     submission: locked ? null : task.submission ?? null,
     grade: locked ? null : task.grade ?? null,
+    hasSolution: Boolean(task.solution && Array.isArray(task.solution.entities) && task.solution.entities.length > 0),
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -71,7 +73,7 @@ export async function GET() {
       assignedToId: 1, assignedToName: 1, assignedToEmail: 1, sourceTaskId: 1,
       status: 1, startAt: 1, dueAt: 1, diagramId: 1,
       "submission.version": 1, "submission.submittedAt": 1,
-      grade: 1, createdAt: 1, updatedAt: 1,
+      grade: 1, "solution.entities": 1, createdAt: 1, updatedAt: 1,
     };
     const [receivedRaw, createdRaw] = await Promise.all([
       listAppDocuments<AssignmentDoc & AppDocument>("tasks", { assignedToId: ownerId.toString() }, () => tasks.find({ assignedToId: ownerId }, { projection: summaryProjection }).sort({ updatedAt: -1 }).toArray()),

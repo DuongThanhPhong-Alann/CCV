@@ -1,7 +1,8 @@
 import { ObjectId } from "mongodb";
-import { deleteAppDocument, findAppDocument, writeAppDocument, type AppDocument } from "@/lib/app-data";
+import { deleteAppDocument, findAppDocument, listAppDocuments, writeAppDocument, type AppDocument } from "@/lib/app-data";
 import { currentOwnerId } from "@/lib/current-user";
 import { getDatabase } from "@/lib/mongodb";
+import type { ErdSolution } from "@/lib/sql-to-erd";
 import { formatNotStartedError, isBeforeStartAt, toIsoDateString } from "@/lib/task-assign";
 
 export const runtime = "nodejs";
@@ -25,10 +26,22 @@ export async function GET(_request: Request, { params }: RouteContext) {
     const diagram = await findAppDocument<AppDocument & { ownerId: ObjectId; name?: string; taskId?: ObjectId; entities?: unknown[]; relations?: unknown[]; decorations?: unknown[]; updatedAt?: Date }>("diagrams", id, () => getDatabase().collection("diagrams").findOne(filter));
     if (!diagram) return Response.json({ error: "Không tìm thấy sơ đồ." }, { status: 404 });
     if (!diagram.ownerId.equals(ownerId)) return Response.json({ error: "Not found." }, { status: 404 });
+    type LinkedTaskDoc = AppDocument & {
+      taskType?: string;
+      status?: string;
+      createdById?: ObjectId;
+      title?: string;
+      description?: string;
+      startAt?: Date | string | null;
+      submission?: unknown;
+      grade?: unknown;
+      solution?: ErdSolution | null;
+      sourceTaskId?: ObjectId;
+    };
     const taskPrompt = diagram.taskId
-      ? await findAppDocument<AppDocument & { title?: string; description?: string; startAt?: Date | string | null }>("tasks", diagram.taskId.toString(), () => getDatabase().collection<{ title?: string; description?: string; startAt?: Date | string | null }>("tasks").findOne(
+      ? await findAppDocument<LinkedTaskDoc>("tasks", diagram.taskId.toString(), () => getDatabase().collection<LinkedTaskDoc>("tasks").findOne(
           { _id: diagram.taskId, assignedToId: ownerId },
-          { projection: { title: 1, description: 1, startAt: 1 } },
+          { projection: { title: 1, description: 1, startAt: 1, submission: 1, grade: 1, solution: 1, sourceTaskId: 1, createdById: 1 } },
         ))
       : null;
     if (taskPrompt && isBeforeStartAt(taskPrompt.startAt)) {
@@ -42,6 +55,79 @@ export async function GET(_request: Request, { params }: RouteContext) {
         { status: 403 },
       );
     }
+
+    let taskSolution: {
+      hasSolution: boolean;
+      canView: boolean;
+      hasSubmitted: boolean;
+      hasGrade: boolean;
+      solution: ErdSolution | null;
+    } | null = null;
+
+    if (taskPrompt) {
+      let effectiveSolution: ErdSolution | null = null;
+      let resolvedFromSource = false;
+
+      if (taskPrompt.sourceTaskId) {
+        const source = await findAppDocument<LinkedTaskDoc>(
+          "tasks",
+          taskPrompt.sourceTaskId.toString(),
+          () => getDatabase().collection<LinkedTaskDoc>("tasks").findOne(
+            { _id: taskPrompt.sourceTaskId },
+            { projection: { solution: 1 } },
+          ),
+        );
+        if (source) {
+          resolvedFromSource = true;
+          effectiveSolution =
+            source.solution && Array.isArray(source.solution.entities) && source.solution.entities.length > 0
+              ? source.solution
+              : null;
+        }
+      }
+
+      if (!resolvedFromSource) {
+        effectiveSolution =
+          taskPrompt.solution && Array.isArray(taskPrompt.solution.entities) && taskPrompt.solution.entities.length > 0
+            ? taskPrompt.solution
+            : null;
+      }
+
+      if (!effectiveSolution && !taskPrompt.sourceTaskId && taskPrompt.createdById && taskPrompt.title) {
+        const drafts = await listAppDocuments<LinkedTaskDoc>(
+          "tasks",
+          { ownerId: taskPrompt.createdById.toString(), status: "draft" },
+          () =>
+            getDatabase()
+              .collection<LinkedTaskDoc>("tasks")
+              .find({ createdById: taskPrompt.createdById, status: "draft", taskType: { $ne: "code" } })
+              .toArray(),
+        );
+        const matched = drafts.find(
+          (d) =>
+            d.taskType !== "code" &&
+            (d.title ?? "").trim() === (taskPrompt.title ?? "").trim() &&
+            (d.description ?? "").trim() === (taskPrompt.description ?? "").trim() &&
+            d.solution &&
+            Array.isArray(d.solution.entities) &&
+            d.solution.entities.length > 0,
+        );
+        if (matched?.solution) effectiveSolution = matched.solution;
+      }
+
+      const hasSubmitted = Boolean(taskPrompt.submission);
+      const hasGrade = Boolean(taskPrompt.grade);
+      const canView = hasSubmitted && hasGrade;
+      const hasSolution = Boolean(effectiveSolution && effectiveSolution.entities.length > 0);
+      taskSolution = {
+        hasSolution,
+        canView,
+        hasSubmitted,
+        hasGrade,
+        solution: canView ? effectiveSolution : null,
+      };
+    }
+
     return Response.json({
       id: diagram._id.toString(),
       name: diagram.name,
@@ -50,6 +136,7 @@ export async function GET(_request: Request, { params }: RouteContext) {
       relations: diagram.relations ?? [],
       decorations: diagram.decorations ?? [],
       taskPrompt: taskPrompt ? { title: taskPrompt.title ?? "Bài tập", description: taskPrompt.description ?? "" } : null,
+      taskSolution,
       updatedAt: diagram.updatedAt,
     });
   } catch {

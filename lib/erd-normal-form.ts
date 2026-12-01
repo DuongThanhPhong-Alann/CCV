@@ -535,16 +535,19 @@ export function analyzeErdNormalForm(
         }
       }
 
-      // Fallback via column name matching another entity's PK column name (when column is FK or identifier)
-      if (!targetId && (col.fk || isIdentifierColumnName(col.name))) {
+      // Fallback via column name matching another entity's single-column PK
+      // Only for explicit FKs or non-PK / composite-PK identifier columns (never a table's own non-FK single PK)
+      const canInferByName =
+        col.fk || (!col.pk && isIdentifierColumnName(col.name)) || (col.pk && entity.pkColumns.length > 1 && isIdentifierColumnName(col.name));
+      if (!targetId && canInferByName) {
         const colCompact = compactKey(col.name);
         const colStems = extractIdEntityStems(col.name);
         for (const candidate of entities) {
           if (candidate.id === entity.id) continue;
-          const matchesCandidatePk = candidate.pkColumns.some((pk) => {
-            const pkCompact = compactKey(pk.name);
-            return pkCompact && pkCompact !== "id" && pkCompact === colCompact;
-          });
+          // Only match against entities that own a single-column PK (never match a single column against a junction table's composite PK)
+          if (candidate.pkColumns.length !== 1) continue;
+          const pkCompact = compactKey(candidate.pkColumns[0].name);
+          const matchesCandidatePk = Boolean(pkCompact && pkCompact !== "id" && pkCompact === colCompact);
           const matchesCandidateStem =
             colStems.length > 0 &&
             candidate.tableStems.some((ts) => ts.length >= 2 && colStems.includes(ts));
@@ -557,8 +560,10 @@ export function analyzeErdNormalForm(
 
       if (targetId) {
         fkTargetByEntityCol.set(`${entity.id}:${col.id}`, targetId);
-        // Only single-valued outgoing FK (from a table's row to 1 parent row) creates PK(child) -> PK(parent)
-        addFkEdge(entity.id, targetId);
+        // Only explicit foreign keys establish a guaranteed functional dependency PK(child) -> PK(parent)
+        if (col.fk || col.referencesEntityId || col.relationId) {
+          addFkEdge(entity.id, targetId);
+        }
       }
     }
   }

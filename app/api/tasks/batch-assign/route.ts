@@ -3,6 +3,7 @@ import { findAppDocument, listAppDocuments, writeAppDocument, type AppDocument }
 import { currentOwnerId } from "@/lib/current-user";
 import { isMailConfigured, sendTasksAssignedEmail } from "@/lib/mailer";
 import { getDatabase } from "@/lib/mongodb";
+import type { ErdSolution } from "@/lib/sql-to-erd";
 import { parseTaskScheduleInputs, resolveAssignRecipients } from "@/lib/task-assign";
 
 export const runtime = "nodejs";
@@ -16,6 +17,7 @@ type ErdTaskDoc = {
   createdByName: string;
   createdByEmail: string;
   status: string;
+  solution?: ErdSolution | null;
 };
 
 export async function POST(request: Request) {
@@ -118,6 +120,7 @@ export async function POST(request: Request) {
             assignedToEmail: recipient.email,
             sourceTaskId: draft._id,
             status: "invited",
+            ...(draft.solution ? { solution: draft.solution } : {}),
             ...(parsedSchedule.startAt ? { startAt: parsedSchedule.startAt } : {}),
             ...(parsedSchedule.dueAt ? { dueAt: parsedSchedule.dueAt } : {}),
             createdAt: now,

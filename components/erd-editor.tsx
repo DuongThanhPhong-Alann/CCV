@@ -8,10 +8,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent, ReactNode, WheelEvent as ReactWheelEvent } from "react";
 import BoxesLoader from "@/components/boxes-loader";
 import ErdNormalFormCard from "@/components/erd-normal-form-card";
+import ErdSolutionViewer, { ErdSolutionLockedDialog } from "@/components/erd-solution-viewer";
 import { PcOnlyNoticeCard, useIsMobile } from "@/components/pc-only-notice";
 import ThemeToggle from "@/components/theme-toggle";
 import { analyzeErdNormalForm, type ErdNormalFormReport, type NormalFormLevel } from "@/lib/erd-normal-form";
 import { readJsonResponse } from "@/lib/read-json-response";
+import type { ErdSolution } from "@/lib/sql-to-erd";
 
 type ColumnReference = { entityId: string; columnId: string };
 type Column = {
@@ -439,6 +441,16 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
   const [exportCopied, setExportCopied] = useState(false);
   const [normalFormModalOpen, setNormalFormModalOpen] = useState(false);
   const [submittedNormalForm, setSubmittedNormalForm] = useState<{ version: number; report: ErdNormalFormReport } | null>(null);
+  const [taskSolution, setTaskSolution] = useState<{
+    hasSolution: boolean;
+    canView: boolean;
+    hasSubmitted: boolean;
+    hasGrade: boolean;
+    solution: ErdSolution | null;
+  } | null>(null);
+  const [checkingSolution, setCheckingSolution] = useState(false);
+  const [solutionViewOpen, setSolutionViewOpen] = useState(false);
+  const [solutionLockedOpen, setSolutionLockedOpen] = useState(false);
   const [saved, setSaved] = useState<"loading" | "saved" | "saving" | "error">("loading");
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -458,7 +470,23 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
         const response = await fetch(`/api/diagrams/${diagramId}`, { cache: "no-store" });
         if (response.status === 401) { router.replace("/login"); return; }
         if (response.status === 404) { router.replace("/"); return; }
-        const result = await readJsonResponse<{ error?: string; lockedBeforeStart?: boolean; name?: string; taskId?: string | null; taskPrompt?: TaskPrompt | null; entities?: Entity[]; relations?: Relation[]; decorations?: Decoration[] }>(response);
+        const result = await readJsonResponse<{
+          error?: string;
+          lockedBeforeStart?: boolean;
+          name?: string;
+          taskId?: string | null;
+          taskPrompt?: TaskPrompt | null;
+          taskSolution?: {
+            hasSolution: boolean;
+            canView: boolean;
+            hasSubmitted: boolean;
+            hasGrade: boolean;
+            solution: ErdSolution | null;
+          } | null;
+          entities?: Entity[];
+          relations?: Relation[];
+          decorations?: Decoration[];
+        }>(response);
         if (!response.ok) {
           if (result.lockedBeforeStart && result.taskId) {
             setLockedTaskId(result.taskId);
@@ -476,6 +504,7 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
         setProjectName(payload.name);
         setTaskId(result.taskId ?? null);
         setTaskPrompt(result.taskPrompt ?? null);
+        setTaskSolution(result.taskSolution ?? null);
         setEntities(reconcileRelationForeignKeys(payload.entities, payload.relations));
         setRelations(payload.relations);
         setDecorations(payload.decorations);
@@ -780,12 +809,70 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
       const report = result.normalForm ?? liveNormalForm;
       const version = result.version ?? 1;
       setSubmittedNormalForm({ version, report });
+      setTaskSolution((prev) =>
+        prev
+          ? { ...prev, hasSubmitted: true, hasGrade: false, canView: false, solution: null }
+          : { hasSolution: false, hasSubmitted: true, hasGrade: false, canView: false, solution: null },
+      );
       setNormalFormModalOpen(true);
       setTaskMessage(`Đã lưu và nộp bài phiên bản ${version} · Kết quả: ${report.overallLabel}. Bạn vẫn có thể sửa và nộp lại.`);
     } catch (submitError) {
       setTaskMessage(submitError instanceof Error ? submitError.message : "Không thể nộp bài.");
     } finally {
       setSubmittingTask(false);
+    }
+  };
+
+  const handleOpenSolutionInEditor = async () => {
+    if (!taskId || checkingSolution) return;
+    if (taskSolution?.canView && taskSolution.solution) {
+      setSolutionViewOpen(true);
+      return;
+    }
+    setCheckingSolution(true);
+    try {
+      const response = await fetch(`/api/tasks/${taskId}`, { cache: "no-store" });
+      if (response.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      if (response.ok) {
+        const res = await readJsonResponse<{
+          task?: {
+            submission?: unknown;
+            grade?: unknown;
+            hasSolution?: boolean;
+            canViewSolution?: boolean;
+            solution?: ErdSolution | null;
+          };
+        }>(response);
+        const t = res.task;
+        if (t) {
+          const nextState = {
+            hasSolution: Boolean(t.hasSolution || (t.solution && t.solution.entities.length > 0)),
+            canView: Boolean(t.canViewSolution),
+            hasSubmitted: Boolean(t.submission),
+            hasGrade: Boolean(t.grade),
+            solution: t.solution ?? null,
+          };
+          setTaskSolution(nextState);
+          if (!nextState.canView) {
+            setSolutionLockedOpen(true);
+            return;
+          }
+          if (!nextState.solution || nextState.solution.entities.length === 0) {
+            setTaskMessage("Giảng viên chưa cập nhật lời giải mẫu cho bài tập này.");
+            return;
+          }
+          setSolutionViewOpen(true);
+          return;
+        }
+      }
+      setSolutionLockedOpen(true);
+    } catch {
+      setSolutionLockedOpen(true);
+    } finally {
+      setCheckingSolution(false);
     }
   };
 
@@ -1028,7 +1115,29 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
           )}
           <span className="topbar-separator" />
           <ThemeToggle />
-          {taskId && <><Link className="task-editor-link" href={`/tasks/${taskId}`}>Bài tập</Link><button className="submit-task-button" type="button" onClick={() => void submitTask()} disabled={submittingTask} title="Lưu bản vẽ hiện tại, nộp bài và kiểm tra dạng chuẩn 1NF–BCNF">{submittingTask ? "Đang lưu & nộp…" : "Lưu & Nộp bài"}</button></>}
+          {taskId && (
+            <>
+              <Link className="task-editor-link" href={`/tasks/${taskId}`}>Bài tập</Link>
+              <button
+                type="button"
+                className={`erd-solution-btn ${taskSolution?.canView ? "is-unlocked" : ""}`}
+                disabled={checkingSolution}
+                onClick={() => void handleOpenSolutionInEditor()}
+                title={taskSolution?.canView ? "Xem lời giải mẫu ERD" : "Bạn chỉ coi được đáp án sau khi có điểm"}
+              >
+                {checkingSolution ? "Đang kiểm tra…" : taskSolution?.canView ? "💡 Coi lời giải" : "🔒 Coi lời giải"}
+              </button>
+              <button
+                className="submit-task-button"
+                type="button"
+                onClick={() => void submitTask()}
+                disabled={submittingTask}
+                title="Lưu bản vẽ hiện tại, nộp bài và kiểm tra dạng chuẩn 1NF–BCNF"
+              >
+                {submittingTask ? "Đang lưu & nộp…" : "Lưu & Nộp bài"}
+              </button>
+            </>
+          )}
           <button className="logout-button" type="button" onClick={() => void signOut({ callbackUrl: "/login" })}>Đăng xuất</button>
           <button className="share-button" type="button" onClick={() => { setExportOpen(true); setExportCopied(false); }} disabled={entities.length === 0} title={entities.length === 0 ? "Thêm bảng trước khi xuất mã" : "Xem và xuất mã tạo cơ sở dữ liệu"}><Icon name="download" size={16} /> Xuất mã</button>
         </div>
@@ -1309,6 +1418,51 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
           <button type="button" className="fit-control" onClick={() => { setZoom(0.9); viewportRef.current?.scrollTo({ left: 0, top: 0, behavior: "smooth" }); }}>Vừa khung</button>
         </div>
       </main>
+
+      <ErdSolutionLockedDialog
+        open={solutionLockedOpen}
+        hasSubmitted={Boolean(taskSolution?.hasSubmitted)}
+        hasGrade={Boolean(taskSolution?.hasGrade)}
+        onClose={() => setSolutionLockedOpen(false)}
+      />
+
+      {solutionViewOpen && taskSolution?.solution && (
+        <div
+          className="export-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSolutionViewOpen(false);
+          }}
+        >
+          <section className="erd-sol-view-modal" role="dialog" aria-modal="true" aria-labelledby="editor-sol-view-title">
+            <div className="nf-modal-top">
+              <div>
+                <span className="dashboard-eyebrow">ĐÁP ÁN MẪU ERD</span>
+                <h2 id="editor-sol-view-title" style={{ margin: "2px 0 0", fontSize: 18 }}>
+                  Lời giải mẫu: {taskPrompt?.title || projectName}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="export-close"
+                aria-label="Đóng"
+                onClick={() => setSolutionViewOpen(false)}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <ErdSolutionViewer solution={taskSolution.solution} />
+            <div className="nf-modal-footer">
+              <button
+                type="button"
+                className="create-diagram-button"
+                onClick={() => setSolutionViewOpen(false)}
+              >
+                Đóng
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {normalFormModalOpen && (
         <div

@@ -1,4 +1,5 @@
 import type { ErdNormalFormReport } from "@/lib/erd-normal-form";
+import type { ErdSolution } from "@/lib/sql-to-erd";
 
 export type TaskStatus = "draft" | "invited" | "accepted" | "declined";
 
@@ -68,6 +69,9 @@ export type AssignmentTask = {
   acceptedAt?: string | null;
   submission: TaskSubmission | null;
   grade: TaskGrade | null;
+  hasSolution?: boolean;
+  canViewSolution?: boolean;
+  solution?: ErdSolution | null;
   createdAt: string;
   updatedAt: string;
 };

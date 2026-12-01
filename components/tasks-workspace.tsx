@@ -664,7 +664,10 @@ export default function TasksWorkspace() {
                       <span className="task-sub-count">📄 Bản nộp v{task.submission.version}</span>
                     )}
                     {scope === "drafts" && (
-                      <span className="task-sub-count">↗ {task.assignedCount ?? 0} lượt giao</span>
+                      <>
+                        <span className="task-sub-count">↗ {task.assignedCount ?? 0} lượt giao</span>
+                        {task.hasSolution && <span className="task-grade-pill">🎯 Có lời giải mẫu</span>}
+                      </>
                     )}
                     {task.grade && (
                       <span className="task-grade-pill">⭐️ {task.grade.score}/10 điểm</span>
