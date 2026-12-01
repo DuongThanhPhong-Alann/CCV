@@ -620,10 +620,18 @@ function layoutEntities(entities: ErdSolutionEntity[], relations: ErdSolutionRel
   const START_X = 48;
   const START_Y = 48;
 
-  const estimateHeight = (e: ErdSolutionEntity) =>
-    48 + Math.max(1, e.columns.length) * 34 + 18;
+  const estimateHeight = (e: ErdSolutionEntity) => {
+    const rowsH = e.columns.reduce((sum, col) => sum + (col.fk ? 44 : 30), 0);
+    return 44 + Math.max(32, rowsH) + 12;
+  };
 
-  // Arrange up to 3 cards per row within each layer for crisp readability
+  // Arrange up to 3 cards per row within each layer and center narrower rows for symmetric ERD layout
+  const maxRowCount = Math.max(
+    1,
+    ...sortedLayers.map((l) => Math.min(3, (byLayer.get(l) ?? []).length)),
+  );
+  const fullRowWidth = maxRowCount * CARD_WIDTH + (maxRowCount - 1) * H_GAP;
+
   const positioned = new Map<string, { x: number; y: number }>();
   let currentY = START_Y;
 
@@ -632,10 +640,12 @@ function layoutEntities(entities: ErdSolutionEntity[], relations: ErdSolutionRel
     const maxColsPerRow = group.length <= 3 ? group.length : 3;
     for (let offset = 0; offset < group.length; offset += maxColsPerRow) {
       const rowItems = group.slice(offset, offset + maxColsPerRow);
+      const rowWidth = rowItems.length * CARD_WIDTH + Math.max(0, rowItems.length - 1) * H_GAP;
+      const rowStartX = START_X + Math.max(0, Math.round((fullRowWidth - rowWidth) / 2));
       let rowMaxH = 140;
       rowItems.forEach((entity, idx) => {
         positioned.set(entity.id, {
-          x: START_X + idx * (CARD_WIDTH + H_GAP),
+          x: rowStartX + idx * (CARD_WIDTH + H_GAP),
           y: currentY,
         });
         rowMaxH = Math.max(rowMaxH, estimateHeight(entity));
