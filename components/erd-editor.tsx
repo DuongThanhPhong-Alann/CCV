@@ -7,8 +7,10 @@ import { signOut } from "next-auth/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent, ReactNode, WheelEvent as ReactWheelEvent } from "react";
 import BoxesLoader from "@/components/boxes-loader";
+import ErdNormalFormCard from "@/components/erd-normal-form-card";
 import { PcOnlyNoticeCard, useIsMobile } from "@/components/pc-only-notice";
 import ThemeToggle from "@/components/theme-toggle";
+import { analyzeErdNormalForm, type ErdNormalFormReport, type NormalFormLevel } from "@/lib/erd-normal-form";
 import { readJsonResponse } from "@/lib/read-json-response";
 
 type ColumnReference = { entityId: string; columnId: string };
@@ -426,6 +428,7 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
   const [zoom, setZoom] = useState(0.9);
   const [projectName, setProjectName] = useState("");
   const [taskId, setTaskId] = useState<string | null>(null);
+  const [lockedTaskId, setLockedTaskId] = useState<string | null>(null);
   const [taskPrompt, setTaskPrompt] = useState<TaskPrompt | null>(null);
   const [taskPromptExpanded, setTaskPromptExpanded] = useState(true);
   const [submittingTask, setSubmittingTask] = useState(false);
@@ -434,6 +437,8 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
   const [exportOpen, setExportOpen] = useState(false);
   const [exportTarget, setExportTarget] = useState<ExportTarget>("sql");
   const [exportCopied, setExportCopied] = useState(false);
+  const [normalFormModalOpen, setNormalFormModalOpen] = useState(false);
+  const [submittedNormalForm, setSubmittedNormalForm] = useState<{ version: number; report: ErdNormalFormReport } | null>(null);
   const [saved, setSaved] = useState<"loading" | "saved" | "saving" | "error">("loading");
   const [ready, setReady] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -453,8 +458,13 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
         const response = await fetch(`/api/diagrams/${diagramId}`, { cache: "no-store" });
         if (response.status === 401) { router.replace("/login"); return; }
         if (response.status === 404) { router.replace("/"); return; }
-        const result = await readJsonResponse<{ error?: string; name?: string; taskId?: string | null; taskPrompt?: TaskPrompt | null; entities?: Entity[]; relations?: Relation[]; decorations?: Decoration[] }>(response);
-        if (!response.ok) throw new Error(result.error || "Không thể mở sơ đồ.");
+        const result = await readJsonResponse<{ error?: string; lockedBeforeStart?: boolean; name?: string; taskId?: string | null; taskPrompt?: TaskPrompt | null; entities?: Entity[]; relations?: Relation[]; decorations?: Decoration[] }>(response);
+        if (!response.ok) {
+          if (result.lockedBeforeStart && result.taskId) {
+            setLockedTaskId(result.taskId);
+          }
+          throw new Error(result.error || "Không thể mở sơ đồ.");
+        }
         const payload = {
           name: result.name as string,
           entities: Array.isArray(result.entities) ? result.entities as Entity[] : [],
@@ -722,19 +732,56 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
     }
   };
 
+  const liveNormalForm = useMemo(() => analyzeErdNormalForm(entities, relations), [entities, relations]);
+
+  const normalFormBadgeClass = (level: NormalFormLevel) => {
+    if (level === "BCNF") return "nf-badge-bcnf";
+    if (level === "3NF") return "nf-badge-nf3";
+    if (level === "2NF") return "nf-badge-nf2";
+    if (level === "1NF") return "nf-badge-nf1";
+    return "nf-badge-unf";
+  };
+
   const submitTask = async () => {
-    if (!taskId || saved !== "saved" || submittingTask) return;
+    if (!taskId || submittingTask) return;
     setSubmittingTask(true);
     setTaskMessage("");
     try {
+      const payload = { name: projectName.trim(), entities, relations, decorations };
+      if (!payload.name) throw new Error("Hãy đặt tên sơ đồ trước khi lưu và nộp bài.");
+      const serialized = JSON.stringify(payload);
+      if (serialized !== lastSavedRef.current || saved !== "saved") {
+        setSaved("saving");
+        const saveResp = await fetch(`/api/diagrams/${diagramId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: serialized,
+        });
+        if (saveResp.status === 401) {
+          router.replace("/login");
+          return;
+        }
+        const saveRes = await readJsonResponse<{ error?: string }>(saveResp);
+        if (!saveResp.ok) {
+          setSaved("error");
+          throw new Error(saveRes.error || "Không thể lưu sơ đồ trước khi nộp.");
+        }
+        lastSavedRef.current = serialized;
+        setSaved("saved");
+      }
+
       const response = await fetch(`/api/tasks/${taskId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "submit" }),
       });
-      const result = await readJsonResponse<{ error?: string; version?: number }>(response);
+      const result = await readJsonResponse<{ error?: string; version?: number; normalForm?: ErdNormalFormReport }>(response);
       if (!response.ok) throw new Error(result.error || "Không thể nộp bài.");
-      setTaskMessage(`Đã nộp bài phiên bản ${result.version ?? "mới"}. Bạn vẫn có thể sửa và nộp lại.`);
+      const report = result.normalForm ?? liveNormalForm;
+      const version = result.version ?? 1;
+      setSubmittedNormalForm({ version, report });
+      setNormalFormModalOpen(true);
+      setTaskMessage(`Đã lưu và nộp bài phiên bản ${version} · Kết quả: ${report.overallLabel}. Bạn vẫn có thể sửa và nộp lại.`);
     } catch (submitError) {
       setTaskMessage(submitError instanceof Error ? submitError.message : "Không thể nộp bài.");
     } finally {
@@ -916,7 +963,19 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
 
   if (!ready) {
     return <div className="editor-loading"><div className="loading-brand"><Image src="/erd-draw-logo.png" alt="ERD Draw" width={144} height={96} priority unoptimized /></div>
-      {loadError ? <><h1>Không mở được sơ đồ</h1><p>{loadError}</p><Link href="/">Về danh sách sơ đồ</Link></> : <><BoxesLoader /><p>Đang tải sơ đồ…</p></>}
+      {loadError ? (
+        <>
+          <h1>{lockedTaskId ? "Bài tập chưa đến giờ mở" : "Không mở được sơ đồ"}</h1>
+          <p>{loadError}</p>
+          {lockedTaskId ? (
+            <Link href={`/tasks/${lockedTaskId}`}>Xem đồng hồ đếm ngược mở bài</Link>
+          ) : (
+            <Link href="/">Về danh sách sơ đồ</Link>
+          )}
+        </>
+      ) : (
+        <><BoxesLoader /><p>Đang tải sơ đồ…</p></>
+      )}
     </div>;
   }
 
@@ -953,14 +1012,28 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
         </div>
         <div className="topbar-right">
           <div className="save-state"><span className={`save-dot ${saved === "saved" ? "is-saved" : saved === "error" ? "has-error" : ""}`} />{saved === "saved" ? "Đã lưu" : saved === "saving" ? "Đang lưu" : "Lỗi lưu"}</div>
+          {entities.length > 0 && saved === "saved" && (
+            <button
+              type="button"
+              className={`nf-topbar-pill ${normalFormBadgeClass(liveNormalForm.overallLevel)}`}
+              onClick={() => {
+                setSubmittedNormalForm(null);
+                setNormalFormModalOpen(true);
+              }}
+              title="Xem phân tích chi tiết dạng chuẩn 1NF / 2NF / 3NF / BCNF của lược đồ hiện tại"
+            >
+              <span>📊</span>
+              <span>{liveNormalForm.overallLevel === "UNF" ? "Chưa đạt 1NF" : `Chuẩn ${liveNormalForm.overallLevel}`}</span>
+            </button>
+          )}
           <span className="topbar-separator" />
           <ThemeToggle />
-          {taskId && <><Link className="task-editor-link" href={`/tasks/${taskId}`}>Bài tập</Link><button className="submit-task-button" type="button" onClick={() => void submitTask()} disabled={saved !== "saved" || submittingTask} title={saved !== "saved" ? "Đợi sơ đồ lưu xong rồi nộp" : "Nộp bản vẽ hiện tại"}>{submittingTask ? "Đang nộp…" : "Nộp bài"}</button></>}
+          {taskId && <><Link className="task-editor-link" href={`/tasks/${taskId}`}>Bài tập</Link><button className="submit-task-button" type="button" onClick={() => void submitTask()} disabled={submittingTask} title="Lưu bản vẽ hiện tại, nộp bài và kiểm tra dạng chuẩn 1NF–BCNF">{submittingTask ? "Đang lưu & nộp…" : "Lưu & Nộp bài"}</button></>}
           <button className="logout-button" type="button" onClick={() => void signOut({ callbackUrl: "/login" })}>Đăng xuất</button>
           <button className="share-button" type="button" onClick={() => { setExportOpen(true); setExportCopied(false); }} disabled={entities.length === 0} title={entities.length === 0 ? "Thêm bảng trước khi xuất mã" : "Xem và xuất mã tạo cơ sở dữ liệu"}><Icon name="download" size={16} /> Xuất mã</button>
         </div>
       </header>
-      {taskMessage && <div className={`task-submit-message ${taskMessage.startsWith("Đã nộp") ? "success" : "error"}`} role="status">{taskMessage}<button type="button" aria-label="Đóng thông báo" onClick={() => setTaskMessage("")}>×</button></div>}
+      {taskMessage && <div className={`task-submit-message ${taskMessage.startsWith("Đã ") ? "success" : "error"}`} role="status">{taskMessage}<button type="button" aria-label="Đóng thông báo" onClick={() => setTaskMessage("")}>×</button></div>}
       {relationMessage && <div className="erd-message" role="status">{relationMessage}<button type="button" aria-label="Đóng thông báo" onClick={() => setRelationMessage("")}>×</button></div>}
 
       <section className="projectbar">
@@ -1236,6 +1309,67 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
           <button type="button" className="fit-control" onClick={() => { setZoom(0.9); viewportRef.current?.scrollTo({ left: 0, top: 0, behavior: "smooth" }); }}>Vừa khung</button>
         </div>
       </main>
+
+      {normalFormModalOpen && (
+        <div
+          className="export-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setNormalFormModalOpen(false);
+          }}
+        >
+          <section className="nf-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="nf-modal-title">
+            <div className="nf-modal-top">
+              <div>
+                <h2 id="nf-modal-title" style={{ margin: 0, fontSize: 17 }}>
+                  {submittedNormalForm
+                    ? `Đã nộp bài (Phiên bản v${submittedNormalForm.version}) — Đánh giá dạng chuẩn`
+                    : "Đánh giá dạng chuẩn lược đồ hiện tại"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="export-close"
+                aria-label="Đóng"
+                onClick={() => setNormalFormModalOpen(false)}
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            {submittedNormalForm && (
+              <div className="nf-modal-status-banner">
+                <span>✅ Bài vẽ đã được lưu và nộp thành công (v{submittedNormalForm.version}).</span>
+                {taskId && (
+                  <Link className="task-editor-link" href={`/tasks/${taskId}`}>
+                    Xem trang bài nộp →
+                  </Link>
+                )}
+              </div>
+            )}
+
+            <ErdNormalFormCard
+              report={submittedNormalForm?.report ?? liveNormalForm}
+              title={submittedNormalForm ? "Kết quả kiểm tra dạng chuẩn bài vừa nộp" : "Phân tích dạng chuẩn bản vẽ đã lưu"}
+              compact
+            />
+
+            <div className="nf-modal-footer">
+              <button
+                type="button"
+                className="code-secondary-button"
+                onClick={() => setNormalFormModalOpen(false)}
+              >
+                Tiếp tục chỉnh sửa sơ đồ
+              </button>
+              {taskId && (
+                <Link className="create-diagram-button action-btn-link" href={`/tasks/${taskId}`}>
+                  Về trang chi tiết bài tập →
+                </Link>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
 
       {exportOpen && <div className="export-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setExportOpen(false); }}>
         <section className="export-dialog" role="dialog" aria-modal="true" aria-labelledby="export-title">

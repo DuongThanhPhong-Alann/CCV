@@ -323,7 +323,14 @@ export async function sendTasksAssignedEmail(params: {
   assignerName: string;
   assignerEmail: string;
   taskKind: "erd" | "code";
-  tasks: Array<{ id: string; title: string; category?: string; difficulty?: string; dueAt?: Date | string | null }>;
+  tasks: Array<{
+    id: string;
+    title: string;
+    category?: string;
+    difficulty?: string;
+    startAt?: Date | string | null;
+    dueAt?: Date | string | null;
+  }>;
 }) {
   if (params.tasks.length === 0) return { sent: false, skipped: true };
   const { baseUrl } = smtpConfig();
@@ -334,12 +341,15 @@ export async function sendTasksAssignedEmail(params: {
       ? `[${kindLabel}] Bạn được giao bài mới: ${params.tasks[0].title}`
       : `[${kindLabel}] Bạn được giao ${params.tasks.length} bài tập mới`;
 
+  const commonStart = params.tasks.find((t) => t.startAt)?.startAt ?? null;
+  const startTextBanner = commonStart ? formatVietnamDateTime(commonStart) : "";
   const commonDue = params.tasks.find((t) => t.dueAt)?.dueAt ?? null;
   const dueTextBanner = commonDue ? formatVietnamDateTime(commonDue) : "";
 
   const itemsHtml = params.tasks
     .map((t, index) => {
       const link = `${baseUrl}${routePrefix}/${encodeURIComponent(t.id)}`;
+      const itemStart = formatVietnamDateTime(t.startAt);
       const itemDue = formatVietnamDateTime(t.dueAt);
       const chips: string[] = [];
       if (t.category) {
@@ -350,6 +360,11 @@ export async function sendTasksAssignedEmail(params: {
       if (t.difficulty) {
         chips.push(
           `<span style="display:inline-block;padding:2px 9px;border-radius:8px;background:#ffffff;border:1.5px solid ${MAIL_NAVY};color:${MAIL_NAVY};font-size:11px;font-weight:700;margin-right:6px;">${escHtml(t.difficulty)}</span>`,
+        );
+      }
+      if (itemStart) {
+        chips.push(
+          `<span style="display:inline-block;padding:2px 9px;border-radius:8px;background:#eef2ff;border:1.5px solid #4f46e5;color:#3730a3;font-size:11px;font-weight:700;margin-right:6px;">&#128274; Mở bài: ${escHtml(itemStart)}</span>`,
         );
       }
       if (itemDue) {
@@ -365,7 +380,7 @@ export async function sendTasksAssignedEmail(params: {
               ${chips.length ? `<div style="margin-top:7px;">${chips.join("")}</div>` : ""}
             </td>
             <td align="right" style="vertical-align:middle;white-space:nowrap;padding-left:10px;">
-              ${mailMiniButton(link, "Làm bài &rarr;")}
+              ${mailMiniButton(link, "Xem bài &rarr;")}
             </td>
           </tr>
         </table>
@@ -374,16 +389,25 @@ export async function sendTasksAssignedEmail(params: {
     .join("");
 
   const listUrl = `${baseUrl}${routePrefix}`;
+  const scheduleBannerHtml =
+    startTextBanner || dueTextBanner
+      ? `<div style="margin:15px 0;padding:12px 15px;${MAIL_DOUBLE_BOX_BLUE}color:${MAIL_NAVY};font-size:13.5px;">
+          ${
+            startTextBanner
+              ? `<div style="margin-bottom:${dueTextBanner ? "6px" : "0"};"><strong style="color:#3730a3;">&#128274; Thời gian bắt đầu làm bài:</strong> <strong>${escHtml(startTextBanner)}</strong> <span style="color:#3b5998;">(Chưa tới giờ mở sẽ chưa thể xem đề &amp; làm bài)</span></div>`
+              : ""
+          }
+          ${
+            dueTextBanner
+              ? `<div><strong style="color:#1d4ed8;">&#9200; Hạn nộp bài:</strong> <strong>${escHtml(dueTextBanner)}</strong> <span style="color:#3b5998;">(Giờ Việt Nam)</span></div>`
+              : ""
+          }
+        </div>`
+      : "";
   const bodyHtml = `
     <p style="margin-top:0;">Xin chào <strong style="color:${MAIL_NAVY};">${escHtml(params.toName)}</strong>,</p>
     <p><strong style="color:${MAIL_NAVY};">${escHtml(params.assignerName)}</strong> (<span style="color:#2563eb;font-weight:600;">${escHtml(params.assignerEmail)}</span>) vừa giao cho bạn <strong style="color:#1d4ed8;">${params.tasks.length}</strong> ${kindLabel.toLowerCase()}.</p>
-    ${
-      dueTextBanner
-        ? `<div style="margin:15px 0;padding:12px 15px;${MAIL_DOUBLE_BOX_BLUE}color:${MAIL_NAVY};font-size:13.5px;">
-            <strong style="color:#1d4ed8;">&#9200; Hạn nộp bài:</strong> <strong>${escHtml(dueTextBanner)}</strong> <span style="color:#3b5998;">(Giờ Việt Nam)</span>
-          </div>`
-        : ""
-    }
+    ${scheduleBannerHtml}
     <ul style="list-style:none;padding:0;margin:16px 0;">${itemsHtml}</ul>
     <p style="margin:24px 0 6px;text-align:center;">
       ${mailPrimaryButton(listUrl, "Mở danh sách bài tập &rarr;")}
@@ -392,8 +416,10 @@ export async function sendTasksAssignedEmail(params: {
 
   const textList = params.tasks
     .map((t, i) => {
+      const start = formatVietnamDateTime(t.startAt);
       const due = formatVietnamDateTime(t.dueAt);
-      return `${i + 1}. ${t.title}${due ? ` (Hạn: ${due})` : ""} -> ${baseUrl}${routePrefix}/${t.id}`;
+      const parts = [start ? `Mở: ${start}` : "", due ? `Hạn: ${due}` : ""].filter(Boolean);
+      return `${i + 1}. ${t.title}${parts.length ? ` (${parts.join(" · ")})` : ""} -> ${baseUrl}${routePrefix}/${t.id}`;
     })
     .join("\n");
   const text = `Xin chào ${params.toName},\n${params.assignerName} (${params.assignerEmail}) vừa giao cho bạn ${params.tasks.length} ${kindLabel}:\n${textList}\n\nXem tất cả tại: ${listUrl}`;
@@ -419,29 +445,35 @@ export async function sendDueDateUpdatedEmail(params: {
   taskKind: "erd" | "code";
   taskId: string;
   title: string;
+  startAt?: Date | string | null;
   dueAt: Date | string | null;
 }) {
   const { baseUrl } = smtpConfig();
   const routePrefix = params.taskKind === "code" ? "/code-tasks" : "/tasks";
   const taskUrl = `${baseUrl}${routePrefix}/${encodeURIComponent(params.taskId)}`;
+  const startText = params.startAt ? formatVietnamDateTime(params.startAt) : "Mở ngay";
   const dueText = params.dueAt ? formatVietnamDateTime(params.dueAt) : "Không giới hạn thời gian";
-  const subject = `[Cập nhật hạn nộp] ${params.title}`;
+  const subject = `[Cập nhật thời gian làm bài] ${params.title}`;
   const bodyHtml = `
     <p style="margin-top:0;">Xin chào <strong style="color:${MAIL_NAVY};">${escHtml(params.toName)}</strong>,</p>
-    <p><strong>${escHtml(params.updaterName)}</strong> vừa điều chỉnh thời hạn làm bài cho <strong style="color:#1d4ed8;">${escHtml(params.title)}</strong>:</p>
+    <p><strong>${escHtml(params.updaterName)}</strong> vừa điều chỉnh thời gian làm bài cho <strong style="color:#1d4ed8;">${escHtml(params.title)}</strong>:</p>
     <div style="margin:16px 0;padding:16px 18px;${MAIL_DOUBLE_BOX_BLUE}text-align:center;">
-      <div style="font-family:${MAIL_FONT_PLAYFUL};font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#1d4ed8;">&#128197; Hạn nộp mới</div>
-      <div style="font-family:${MAIL_FONT_PLAYFUL};font-size:19px;font-weight:700;color:${MAIL_NAVY};margin-top:5px;">${escHtml(dueText)}</div>
+      <div style="font-family:${MAIL_FONT_PLAYFUL};font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#3730a3;">&#128274; Thời gian bắt đầu làm bài</div>
+      <div style="font-family:${MAIL_FONT_PLAYFUL};font-size:17px;font-weight:700;color:${MAIL_NAVY};margin-top:4px;margin-bottom:12px;">${escHtml(startText)}</div>
+      <div style="border-top:2px dashed #93c5fd;padding-top:12px;">
+        <div style="font-family:${MAIL_FONT_PLAYFUL};font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.6px;color:#1d4ed8;">&#128197; Hạn nộp mới</div>
+        <div style="font-family:${MAIL_FONT_PLAYFUL};font-size:19px;font-weight:700;color:${MAIL_NAVY};margin-top:5px;">${escHtml(dueText)}</div>
+      </div>
     </div>
     <p style="margin:22px 0 6px;text-align:center;">
       ${mailPrimaryButton(taskUrl, "Xem chi tiết bài tập &rarr;")}
     </p>
   `;
-  const text = `Xin chào ${params.toName},\n${params.updaterName} vừa cập nhật hạn nộp bài "${params.title}" thành: ${dueText}.\nXem tại: ${taskUrl}`;
+  const text = `Xin chào ${params.toName},\n${params.updaterName} vừa cập nhật thời gian làm bài "${params.title}":\n- Bắt đầu làm bài: ${startText}\n- Hạn nộp: ${dueText}\nXem tại: ${taskUrl}`;
   return sendEmailSafe({
     to: params.toEmail,
     subject,
-    html: wrapEmailLayout(`Cập nhật hạn nộp: ${params.title}`, "THAY ĐỔI HẠN NỘP", bodyHtml, "amber"),
+    html: wrapEmailLayout(`Cập nhật thời gian: ${params.title}`, "THAY ĐỔI THỜI GIAN LÀM BÀI", bodyHtml, "amber"),
     text,
   });
 }
@@ -470,7 +502,7 @@ export async function sendTaskGradedEmail(params: {
       <div style="font-family:${MAIL_FONT_PLAYFUL};font-size:32px;font-weight:700;color:${MAIL_NAVY};margin-top:4px;">${escHtml(params.score)} <span style="font-size:16px;font-weight:700;color:#2563eb;">/ 10 điểm</span></div>
       ${
         params.feedback
-          ? `<div style="margin-top:12px;padding-top:12px;border-top:2px dashed #93c5fd;text-align:left;color:#0f172a;font-size:13.5px;"><strong style="color:#1d4ed8;">&#128172; Nhận xét:</strong> ${escHtml(params.feedback)}</div>`
+          ? `<div style="margin-top:12px;padding-top:12px;border-top:2px dashed #93c5fd;text-align:left;color:#0f172a;font-size:13.5px;line-height:1.65;"><strong style="color:#1d4ed8;display:block;margin-bottom:4px;">&#128172; Nhận xét:</strong><div style="white-space:pre-line;">${escHtml(params.feedback).replace(/\r?\n/g, "<br />")}</div></div>`
           : ""
       }
     </div>

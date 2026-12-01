@@ -6,6 +6,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import AppTopbar from "@/components/app-topbar";
 import BatchDraftAssignBar from "@/components/batch-draft-assign-bar";
 import BoxesLoader from "@/components/boxes-loader";
+import { isBeforeStartTime } from "@/components/due-date-control";
 import GradientProgressBar from "@/components/gradient-progress-bar";
 import IosCheckbox from "@/components/ios-checkbox";
 import MailActionsBar from "@/components/mail-actions-bar";
@@ -59,8 +60,14 @@ function isTaskOverdue(dueAt?: string | null): boolean {
   return Number.isFinite(ms) && ms < Date.now();
 }
 
+function isErdTaskLocked(task: AssignmentTask): boolean {
+  if (task.status === "draft" || task.status === "declined") return false;
+  return Boolean(task.isLockedBeforeStart || isBeforeStartTime(task.startAt));
+}
+
 function isErdTaskOverdueUnfinished(task: AssignmentTask): boolean {
   if (task.status === "draft" || task.status === "declined") return false;
+  if (isErdTaskLocked(task)) return false;
   if (task.submission) return false;
   return isTaskOverdue(task.dueAt);
 }
@@ -71,6 +78,7 @@ function isErdEffectivelyAccepted(task: AssignmentTask): boolean {
 
 function erdTaskPedestalTone(task: AssignmentTask): PedestalTone {
   if (task.status === "draft") return "slate";
+  if (isErdTaskLocked(task)) return "slate";
   if (task.submission && task.grade?.submissionVersion === task.submission.version) return "green";
   if (task.status === "declined") return "red";
   if (isErdTaskOverdueUnfinished(task)) return "red";
@@ -81,6 +89,7 @@ function erdTaskPedestalTone(task: AssignmentTask): PedestalTone {
 function taskState(task: AssignmentTask, scope: TaskScope) {
   if (task.status === "draft") return { label: "Trong kho", tone: "draft" };
   if (task.status === "declined") return { label: "Đã từ chối", tone: "declined" };
+  if (isErdTaskLocked(task)) return { label: "Chưa đến giờ mở", tone: "locked" };
   if (task.submission && task.grade?.submissionVersion === task.submission.version) return { label: "Đã chấm điểm", tone: "graded" };
   if (task.submission) return { label: "Đã nộp bài", tone: "submitted" };
   if (isErdTaskOverdueUnfinished(task)) {
@@ -641,6 +650,11 @@ export default function TasksWorkspace() {
                   <p className="task-person-meta">{personLabel}</p>
                   <div className="task-card-meta-row">
                     <span className="task-list-date">🕒 Cập nhật: {formatDate(task.updatedAt)}</span>
+                    {task.startAt && (
+                      <span className={`start-pill ${isErdTaskLocked(task) ? "is-locked" : ""}`}>
+                        {isErdTaskLocked(task) ? "🔒 Mở lúc:" : "🚀 Bắt đầu:"} {formatDate(task.startAt)}
+                      </span>
+                    )}
                     {task.dueAt && (
                       <span className={`due-pill ${isErdTaskOverdueUnfinished(task) ? "is-overdue" : ""}`}>
                         {isErdTaskOverdueUnfinished(task) ? "⚠️ Quá hạn:" : "⏰ Hạn:"} {formatDate(task.dueAt)}

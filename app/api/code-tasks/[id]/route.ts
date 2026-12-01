@@ -8,7 +8,7 @@ import {
   writeAppDocument,
   type AppDocument,
 } from "@/lib/app-data";
-import { sanitizeCodeBundle, sanitizeCriteria } from "@/lib/code-grader";
+import { EMPTY_CODE_BUNDLE, sanitizeCodeBundle, sanitizeCriteria } from "@/lib/code-grader";
 import type {
   CodeAutoGradeResult,
   CodeBundle,
@@ -26,7 +26,13 @@ import {
   sendTasksAssignedEmail,
 } from "@/lib/mailer";
 import { getDatabase } from "@/lib/mongodb";
-import { parseDueAtInput, resolveAssignRecipients } from "@/lib/task-assign";
+import {
+  formatNotStartedError,
+  isBeforeStartAt,
+  parseTaskScheduleInputs,
+  resolveAssignRecipients,
+  toIsoDateString,
+} from "@/lib/task-assign";
 import { deduplicateTaskDeliveries } from "@/lib/task-dedupe";
 
 export const runtime = "nodejs";
@@ -52,6 +58,7 @@ type CodeTaskDoc = {
   assignedToEmail?: string;
   sourceTaskId?: ObjectId;
   status: "draft" | "invited" | "accepted" | "declined";
+  startAt?: Date | string | null;
   dueAt?: Date | string | null;
   acceptedAt?: Date;
   savedCode?: CodeBundle | null;
@@ -119,17 +126,19 @@ function sanitizeAutoGrade(
   };
 }
 
-function serializeCodeTask(task: CodeTaskDoc & { _id: ObjectId }, includeSolution: boolean) {
+function serializeCodeTask(task: CodeTaskDoc & { _id: ObjectId }, includeSolution: boolean, maskLocked = false) {
+  const startAt = toIsoDateString(task.startAt);
+  const locked = maskLocked && task.status !== "draft" && task.status !== "declined" && isBeforeStartAt(startAt);
   return {
     id: task._id.toString(),
     taskType: "code" as const,
     title: task.title,
-    description: task.description,
+    description: locked ? "" : task.description,
     ...(task.category ? { category: task.category } : {}),
     ...(task.difficulty ? { difficulty: task.difficulty } : {}),
-    starterCode: sanitizeCodeBundle(task.starterCode),
+    starterCode: locked ? { ...EMPTY_CODE_BUNDLE } : sanitizeCodeBundle(task.starterCode),
     ...(includeSolution ? { solutionCode: sanitizeCodeBundle(task.solutionCode) } : {}),
-    criteria: Array.isArray(task.criteria) ? task.criteria : [],
+    criteria: locked ? [] : Array.isArray(task.criteria) ? task.criteria : [],
     passThreshold: typeof task.passThreshold === "number" ? task.passThreshold : 100,
     createdById: task.createdById.toString(),
     createdByName: task.createdByName,
@@ -139,12 +148,14 @@ function serializeCodeTask(task: CodeTaskDoc & { _id: ObjectId }, includeSolutio
     assignedToEmail: task.assignedToEmail ?? null,
     sourceTaskId: task.sourceTaskId?.toString() ?? null,
     status: task.status,
-    dueAt: task.dueAt instanceof Date ? task.dueAt.toISOString() : typeof task.dueAt === "string" ? task.dueAt : null,
+    startAt,
+    dueAt: toIsoDateString(task.dueAt),
+    isLockedBeforeStart: locked,
     acceptedAt: task.acceptedAt ?? null,
-    savedCode: task.savedCode ? sanitizeCodeBundle(task.savedCode) : null,
-    lastRun: task.lastRun ?? null,
-    submission: task.submission ?? null,
-    grade: task.grade ?? null,
+    savedCode: locked ? null : task.savedCode ? sanitizeCodeBundle(task.savedCode) : null,
+    lastRun: locked ? null : task.lastRun ?? null,
+    submission: locked ? null : task.submission ?? null,
+    grade: locked ? null : task.grade ?? null,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -188,14 +199,15 @@ export async function GET(_request: Request, { params }: RouteContext) {
 
     return Response.json({
       task: {
-        ...serializeCodeTask(task, isCreator),
+        ...serializeCodeTask(task, isCreator, !isCreator),
         assignedCount: deliveries.length,
         deliveries: deliveries.map((delivery) => ({
           id: delivery._id.toString(),
           assignedToName: delivery.assignedToName ?? null,
           assignedToEmail: delivery.assignedToEmail ?? null,
           status: delivery.status,
-          dueAt: delivery.dueAt instanceof Date ? delivery.dueAt.toISOString() : typeof delivery.dueAt === "string" ? delivery.dueAt : null,
+          startAt: toIsoDateString(delivery.startAt),
+          dueAt: toIsoDateString(delivery.dueAt),
           lastRun: delivery.lastRun
             ? {
                 percentage: delivery.lastRun.autoGrade.percentage,
@@ -336,9 +348,9 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       if (resolved.error || resolved.recipients.length === 0) {
         return Response.json({ error: resolved.error || "Hãy chọn ít nhất một tài khoản nhận bài." }, { status: resolved.status ?? 400 });
       }
-      const parsedDue = parseDueAtInput(body.dueAt);
-      if (parsedDue.error) {
-        return Response.json({ error: parsedDue.error }, { status: 400 });
+      const parsedSchedule = parseTaskScheduleInputs(body);
+      if (parsedSchedule.error) {
+        return Response.json({ error: parsedSchedule.error }, { status: 400 });
       }
 
       const existingDeliveries = await listAppDocuments<CodeTaskDoc & AppDocument>(
@@ -378,7 +390,8 @@ export async function PATCH(request: Request, { params }: RouteContext) {
           assignedToEmail: recipient.email,
           sourceTaskId: taskId,
           status: "invited",
-          ...(parsedDue.dueAt ? { dueAt: parsedDue.dueAt } : {}),
+          ...(parsedSchedule.startAt ? { startAt: parsedSchedule.startAt } : {}),
+          ...(parsedSchedule.dueAt ? { dueAt: parsedSchedule.dueAt } : {}),
           createdAt: now,
           updatedAt: now,
         });
@@ -397,7 +410,8 @@ export async function PATCH(request: Request, { params }: RouteContext) {
                 title: task.title,
                 category: task.category,
                 difficulty: task.difficulty,
-                dueAt: parsedDue.dueAt,
+                startAt: parsedSchedule.startAt,
+                dueAt: parsedSchedule.dueAt,
               },
             ],
           }),
@@ -411,7 +425,8 @@ export async function PATCH(request: Request, { params }: RouteContext) {
           id: createdIds[0],
           ids: createdIds,
           assignedCount: createdIds.length,
-          dueAt: parsedDue.dueAt ? parsedDue.dueAt.toISOString() : null,
+          startAt: parsedSchedule.startAt ? parsedSchedule.startAt.toISOString() : null,
+          dueAt: parsedSchedule.dueAt ? parsedSchedule.dueAt.toISOString() : null,
           emailSentCount,
           mailConfigured: isMailConfigured(),
         },
@@ -420,29 +435,43 @@ export async function PATCH(request: Request, { params }: RouteContext) {
     }
 
     if (action === "updateDueDate") {
-      if (!task.createdById.equals(ownerId)) return Response.json({ error: "Chỉ người giao đề mới có thể chỉnh hạn nộp bài." }, { status: 403 });
-      const parsedDue = parseDueAtInput(body.dueAt);
-      if (parsedDue.error) return Response.json({ error: parsedDue.error }, { status: 400 });
+      if (!task.createdById.equals(ownerId)) return Response.json({ error: "Chỉ người giao đề mới có thể chỉnh thời gian làm bài." }, { status: 403 });
+      const hasStartInput = body.startAt !== undefined;
+      const hasDueInput = body.dueAt !== undefined;
       const now = new Date();
-      const dueValue = parsedDue.dueAt ? parsedDue.dueAt.toISOString() : null;
       const notifyEmail = body.notifyEmail !== false;
 
       if (task.status === "draft") {
+        const parsedSchedule = parseTaskScheduleInputs({
+          startAt: hasStartInput ? body.startAt : null,
+          dueAt: hasDueInput ? body.dueAt : null,
+        });
+        if (parsedSchedule.error) return Response.json({ error: parsedSchedule.error }, { status: 400 });
         const deliveriesRaw = await listAppDocuments<CodeTaskDoc & AppDocument>(
           "tasks",
           { sourceId: taskId.toString(), ownerId: ownerId.toString() },
           () => getDatabase().collection<CodeTaskDoc>("tasks").find({ sourceTaskId: taskId, createdById: ownerId, taskType: "code" }).toArray(),
         );
         const updates = deliveriesRaw.filter((d) => d.taskType === "code" && d.status !== "draft");
+        for (const d of updates) {
+          const check = parseTaskScheduleInputs({
+            startAt: hasStartInput ? body.startAt : toIsoDateString(d.startAt),
+            dueAt: hasDueInput ? body.dueAt : toIsoDateString(d.dueAt),
+          });
+          if (check.error) return Response.json({ error: check.error }, { status: 400 });
+        }
         await Promise.all(
-          updates.map((d) =>
-            patchAppDocument(
+          updates.map((d) => {
+            const patch: Record<string, unknown> = { deadlineReminderForDueAt: null, updatedAt: now };
+            if (hasStartInput) patch.startAt = parsedSchedule.startAt;
+            if (hasDueInput) patch.dueAt = parsedSchedule.dueAt;
+            return patchAppDocument(
               "tasks",
               d._id.toString(),
-              { dueAt: parsedDue.dueAt, deadlineReminderForDueAt: null, updatedAt: now },
+              patch,
               { createdById: ownerId.toString() },
-            ),
-          ),
+            );
+          }),
         );
         let emailSentCount = 0;
         if (notifyEmail) {
@@ -457,22 +486,41 @@ export async function PATCH(request: Request, { params }: RouteContext) {
                   taskKind: "code",
                   taskId: d._id.toString(),
                   title: d.title,
-                  dueAt: parsedDue.dueAt,
+                  startAt: hasStartInput ? parsedSchedule.startAt : d.startAt ?? null,
+                  dueAt: hasDueInput ? parsedSchedule.dueAt : d.dueAt ?? null,
                 }),
               ),
           );
           emailSentCount = mailRes.filter((r) => r.sent).length;
         }
-        return Response.json({ ok: true, dueAt: dueValue, updatedCount: updates.length, emailSentCount, mailConfigured: isMailConfigured() });
+        return Response.json({
+          ok: true,
+          startAt: hasStartInput ? (parsedSchedule.startAt ? parsedSchedule.startAt.toISOString() : null) : undefined,
+          dueAt: hasDueInput ? (parsedSchedule.dueAt ? parsedSchedule.dueAt.toISOString() : null) : undefined,
+          updatedCount: updates.length,
+          emailSentCount,
+          mailConfigured: isMailConfigured(),
+        });
       }
+
+      const parsedSchedule = parseTaskScheduleInputs({
+        startAt: hasStartInput ? body.startAt : toIsoDateString(task.startAt),
+        dueAt: hasDueInput ? body.dueAt : toIsoDateString(task.dueAt),
+      });
+      if (parsedSchedule.error) return Response.json({ error: parsedSchedule.error }, { status: 400 });
 
       const updated = await patchAppDocument(
         "tasks",
         taskId.toString(),
-        { dueAt: parsedDue.dueAt, deadlineReminderForDueAt: null, updatedAt: now },
+        {
+          startAt: parsedSchedule.startAt,
+          dueAt: parsedSchedule.dueAt,
+          deadlineReminderForDueAt: null,
+          updatedAt: now,
+        },
         { createdById: ownerId.toString() },
       );
-      if (!updated.updated) return Response.json({ error: "Không thể cập nhật hạn nộp bài." }, { status: 409 });
+      if (!updated.updated) return Response.json({ error: "Không thể cập nhật thời gian làm bài." }, { status: 409 });
       let emailSent = false;
       if (notifyEmail && task.assignedToEmail) {
         const res = await sendDueDateUpdatedEmail({
@@ -482,15 +530,29 @@ export async function PATCH(request: Request, { params }: RouteContext) {
           taskKind: "code",
           taskId: taskId.toString(),
           title: task.title,
-          dueAt: parsedDue.dueAt,
+          startAt: parsedSchedule.startAt,
+          dueAt: parsedSchedule.dueAt,
         });
         emailSent = res.sent;
       }
-      return Response.json({ ok: true, dueAt: dueValue, updatedCount: 1, emailSent, mailConfigured: isMailConfigured() });
+      return Response.json({
+        ok: true,
+        startAt: parsedSchedule.startAt ? parsedSchedule.startAt.toISOString() : null,
+        dueAt: parsedSchedule.dueAt ? parsedSchedule.dueAt.toISOString() : null,
+        updatedCount: 1,
+        emailSent,
+        mailConfigured: isMailConfigured(),
+      });
     }
 
     if (action === "accept") {
       if (!task.assignedToId?.equals(ownerId)) return Response.json({ error: "Chỉ người nhận mới có thể chấp nhận bài." }, { status: 403 });
+      if (isBeforeStartAt(task.startAt)) {
+        return Response.json(
+          { error: formatNotStartedError(task.startAt), lockedBeforeStart: true, startAt: toIsoDateString(task.startAt) },
+          { status: 403 },
+        );
+      }
       if (task.status === "accepted") return Response.json({ ok: true });
       if (task.status !== "invited") return Response.json({ error: "Lời mời này đã được xử lý." }, { status: 409 });
 
@@ -516,6 +578,12 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
     if (action === "decline") {
       if (!task.assignedToId?.equals(ownerId)) return Response.json({ error: "Chỉ người nhận mới có thể từ chối bài." }, { status: 403 });
+      if (isBeforeStartAt(task.startAt)) {
+        return Response.json(
+          { error: formatNotStartedError(task.startAt), lockedBeforeStart: true, startAt: toIsoDateString(task.startAt) },
+          { status: 403 },
+        );
+      }
       if (task.status === "declined") return Response.json({ ok: true });
       if (task.status !== "invited") return Response.json({ error: "Bài tập đã được chấp nhận, không thể từ chối." }, { status: 409 });
 
@@ -540,6 +608,12 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
     if (action === "saveCode") {
       if (!task.assignedToId?.equals(ownerId)) return Response.json({ error: "Chỉ người làm bài mới có thể lưu code." }, { status: 403 });
+      if (isBeforeStartAt(task.startAt)) {
+        return Response.json(
+          { error: formatNotStartedError(task.startAt), lockedBeforeStart: true, startAt: toIsoDateString(task.startAt) },
+          { status: 403 },
+        );
+      }
       if (task.status !== "accepted") return Response.json({ error: "Hãy chấp nhận bài tập trước khi lưu code." }, { status: 409 });
 
       const code = sanitizeCodeBundle(body.code);
@@ -567,6 +641,12 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
     if (action === "run") {
       if (!task.assignedToId?.equals(ownerId)) return Response.json({ error: "Chỉ người làm bài mới có thể chạy code." }, { status: 403 });
+      if (isBeforeStartAt(task.startAt)) {
+        return Response.json(
+          { error: formatNotStartedError(task.startAt), lockedBeforeStart: true, startAt: toIsoDateString(task.startAt) },
+          { status: 403 },
+        );
+      }
       if (task.status !== "accepted") return Response.json({ error: "Hãy chấp nhận bài tập trước khi làm bài." }, { status: 409 });
 
       const code = sanitizeCodeBundle(body.code);
@@ -645,6 +725,12 @@ export async function PATCH(request: Request, { params }: RouteContext) {
 
     if (action === "submit") {
       if (!task.assignedToId?.equals(ownerId)) return Response.json({ error: "Chỉ người làm bài mới có thể nộp bài." }, { status: 403 });
+      if (isBeforeStartAt(task.startAt)) {
+        return Response.json(
+          { error: formatNotStartedError(task.startAt), lockedBeforeStart: true, startAt: toIsoDateString(task.startAt) },
+          { status: 403 },
+        );
+      }
       if (task.status !== "accepted") return Response.json({ error: "Hãy chấp nhận bài tập trước khi nộp." }, { status: 409 });
 
       const code = sanitizeCodeBundle(body.code);

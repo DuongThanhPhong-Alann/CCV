@@ -5,10 +5,19 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import AppTopbar from "@/components/app-topbar";
 import BoxesLoader from "@/components/boxes-loader";
-import { DueDateAssignField, DueDateEditorCard, localDateTimeInputToIso } from "@/components/due-date-control";
+import {
+  DueDateAssignField,
+  DueDateEditorCard,
+  TaskStartLockPanel,
+  hasInvalidScheduleRange,
+  isBeforeStartTime,
+  localDateTimeInputToIso,
+} from "@/components/due-date-control";
+import ErdNormalFormCard from "@/components/erd-normal-form-card";
 import MultiRecipientPicker, { type RecipientAccount } from "@/components/multi-recipient-picker";
 import { PcOnlyNoticeCard, useIsMobile } from "@/components/pc-only-notice";
 import { isActivityAdminEmail } from "@/lib/activity-types";
+import { analyzeErdNormalForm } from "@/lib/erd-normal-form";
 import { readJsonResponse } from "@/lib/read-json-response";
 import type { AssignmentTask } from "@/lib/task-types";
 
@@ -19,9 +28,18 @@ function formatDate(value?: string | null) {
   return value ? new Date(value).toLocaleString("vi-VN", { dateStyle: "medium", timeStyle: "short" }) : "—";
 }
 
-function statusLabel(task: { status: AssignmentTask["status"]; submission: { version: number } | null; grade: { submissionVersion: number } | null }) {
+function statusLabel(task: {
+  status: AssignmentTask["status"];
+  startAt?: string | null;
+  isLockedBeforeStart?: boolean;
+  submission: { version: number } | null;
+  grade: { submissionVersion: number } | null;
+}) {
   if (task.status === "draft") return { label: "Trong kho", tone: "draft" };
   if (task.status === "declined") return { label: "Đã từ chối", tone: "declined" };
+  if (task.isLockedBeforeStart || isBeforeStartTime(task.startAt)) {
+    return { label: "Chưa đến giờ mở", tone: "locked" };
+  }
   if (task.status === "invited") return { label: "Đang chờ phản hồi", tone: "waiting" };
   if (task.submission && task.grade?.submissionVersion === task.submission.version) return { label: "Đã chấm điểm", tone: "graded" };
   if (task.submission) return { label: "Đã nộp bài", tone: "submitted" };
@@ -40,6 +58,7 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
   const [assignmentNotice, setAssignmentNotice] = useState("");
   const [score, setScore] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [assignStartAtLocal, setAssignStartAtLocal] = useState("");
   const [assignDueAtLocal, setAssignDueAtLocal] = useState("");
   const [returnAssignee, setReturnAssignee] = useState("");
 
@@ -80,6 +99,10 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
 
   const assignTask = async (selectedRecipients: RecipientAccount[]) => {
     if (!selectedRecipients.length) return;
+    if (hasInvalidScheduleRange(assignStartAtLocal, assignDueAtLocal)) {
+      setError("Hạn nộp bài phải sau thời gian bắt đầu làm bài.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -89,6 +112,7 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
         body: JSON.stringify({
           action: "assign",
           assignedToIds: selectedRecipients.map((item) => item.id),
+          startAt: localDateTimeInputToIso(assignStartAtLocal),
           dueAt: localDateTimeInputToIso(assignDueAtLocal),
         }),
       });
@@ -110,7 +134,7 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
     }
   };
 
-  const updateDueDate = async (isoDueAt: string | null) => {
+  const updateDueDate = async (schedule: { startAt: string | null; dueAt: string | null }) => {
     setBusy(true);
     setError("");
     setAssignmentNotice("");
@@ -118,18 +142,22 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
       const response = await fetch(`/api/tasks/${taskId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "updateDueDate", dueAt: isoDueAt }),
+        body: JSON.stringify({
+          action: "updateDueDate",
+          startAt: schedule.startAt,
+          dueAt: schedule.dueAt,
+        }),
       });
       const result = await readJsonResponse<{ error?: string; updatedCount?: number; emailSentCount?: number; emailSent?: boolean }>(response);
-      if (!response.ok) throw new Error(result.error || "Không thể cập nhật hạn nộp bài.");
+      if (!response.ok) throw new Error(result.error || "Không thể cập nhật thời gian làm bài.");
       const sentInfo =
         result.emailSent || (result.emailSentCount ?? 0) > 0
-          ? " Đã gửi email thông báo hạn mới tới học viên."
+          ? " Đã gửi email thông báo thời gian mới tới học viên."
           : "";
-      setAssignmentNotice(`Đã cập nhật hạn nộp bài cho ${result.updatedCount ?? 1} lượt làm bài.${sentInfo}`);
+      setAssignmentNotice(`Đã cập nhật thời gian làm bài cho ${result.updatedCount ?? 1} lượt làm bài.${sentInfo}`);
       await loadTask();
     } catch (dueError) {
-      setError(dueError instanceof Error ? dueError.message : "Không thể cập nhật hạn nộp bài.");
+      setError(dueError instanceof Error ? dueError.message : "Không thể cập nhật thời gian làm bài.");
     } finally {
       setBusy(false);
     }
@@ -214,7 +242,16 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
   if (!task) return <main className="task-detail-page"><div className="task-detail-error"><h1>Không mở được bài tập</h1><p>{error || "Không tìm thấy bài tập."}</p><Link href="/tasks">Về danh sách bài tập</Link></div></main>;
 
   const isCreator = viewerRole === "creator";
-  const submission = task.submission;
+  const isScheduledLocked =
+    task.status !== "draft" &&
+    task.status !== "declined" &&
+    Boolean(task.isLockedBeforeStart || isBeforeStartTime(task.startAt));
+  const lockedForAssignee = !isCreator && isScheduledLocked;
+  const assignInvalidSchedule = hasInvalidScheduleRange(assignStartAtLocal, assignDueAtLocal);
+  const submission = lockedForAssignee ? null : task.submission;
+  const submissionNormalForm = submission
+    ? submission.normalForm ?? analyzeErdNormalForm(submission.entities ?? [], submission.relations ?? [])
+    : null;
   const state = statusLabel(task);
   const entityNames = new Map((submission?.entities ?? []).map((entity) => [entity.id ?? "", entity.name || "Bảng chưa đặt tên"]));
 
@@ -254,17 +291,26 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
           </div>
           <div className="task-detail-dates-col">
             <span className="task-detail-date">🕒 Ngày tạo: {formatDate(task.createdAt)}</span>
+            {task.startAt && (
+              <span className={`start-pill ${isScheduledLocked ? "is-locked" : ""}`}>
+                {isScheduledLocked ? "🔒 Mở bài lúc:" : "🚀 Bắt đầu:"} {formatDate(task.startAt)}
+              </span>
+            )}
             {task.dueAt && <span className="due-pill">⏰ Hạn nộp: {formatDate(task.dueAt)}</span>}
           </div>
         </div>
 
-        {/* Task description box */}
-        <div className="task-description-box">
-          <div className="task-description-header">
-            <span>📋 NỘI DUNG ĐỀ BÀI</span>
+        {/* Task description box or locked countdown panel */}
+        {lockedForAssignee && task.startAt ? (
+          <TaskStartLockPanel startAt={task.startAt} taskKind="erd" onUnlocked={loadTask} />
+        ) : (
+          <div className="task-description-box">
+            <div className="task-description-header">
+              <span>📋 NỘI DUNG ĐỀ BÀI</span>
+            </div>
+            <p>{task.description}</p>
           </div>
-          <p>{task.description}</p>
-        </div>
+        )}
 
         {/* People involved */}
         <div className="task-people-grid">
@@ -287,6 +333,8 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
               <h2>Giao bài tập cho nhiều tài khoản</h2>
               <p>Chọn một hoặc nhiều học viên để giao cùng lúc. Mỗi người sẽ nhận một lượt làm bài riêng, đề gốc vẫn ở trong kho.</p>
               <DueDateAssignField
+                startValue={assignStartAtLocal}
+                onStartChange={setAssignStartAtLocal}
                 value={assignDueAtLocal}
                 onChange={setAssignDueAtLocal}
                 disabled={busy}
@@ -295,6 +343,7 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
             </div>
             <MultiRecipientPicker
               busy={busy}
+              disabled={assignInvalidSchedule}
               alreadyAssignedEmails={(task.deliveries ?? []).map((d) => d.assignedToEmail ?? "").filter(Boolean)}
               onAssign={assignTask}
               inputId="erd-recipient-search"
@@ -304,11 +353,18 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
 
         {isCreator && task.status !== "draft" && (
           <DueDateEditorCard
+            currentStartAt={task.startAt}
             currentDueAt={task.dueAt}
             busy={busy}
             label="Hạn nộp lượt bài này"
             onSave={updateDueDate}
           />
+        )}
+
+        {isCreator && isScheduledLocked && task.startAt && (
+          <div className="task-notice notice-waiting">
+            🔒 Bài tập này đang được khóa với học viên cho đến <strong>{formatDate(task.startAt)}</strong>. Học viên chưa thể xem đề bài hoặc bắt đầu làm bài trước giờ mở.
+          </div>
         )}
 
         {isCreator && task.status === "draft" && task.deliveries?.length ? (
@@ -318,6 +374,7 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
               <Link href="/tasks?scope=sent">Xem danh sách đã giao →</Link>
             </header>
             <DueDateEditorCard
+              currentStartAt={task.deliveries[0]?.startAt ?? null}
               currentDueAt={task.deliveries[0]?.dueAt ?? null}
               busy={busy}
               label={`Hạn nộp chung cho ${task.deliveries.length} lượt đã giao`}
@@ -350,7 +407,7 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
         )}
 
         {/* Action Panel: Assignee invited */}
-        {!isCreator && task.status === "invited" && (
+        {!isCreator && !lockedForAssignee && task.status === "invited" && (
           <section className="task-action-panel invitation-panel">
             <div>
               <h2>Lời mời làm bài tập ERD</h2>
@@ -368,7 +425,7 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
         )}
 
         {/* Action Panel: Assignee accepted / working */}
-        {!isCreator && task.status === "accepted" && (
+        {!isCreator && !lockedForAssignee && task.status === "accepted" && (
           <section className="task-action-panel working-panel">
             <div>
               <h2>Không gian làm bài tập</h2>
@@ -383,7 +440,7 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
         )}
 
         {/* Grade Result Card */}
-        {task.grade && (!submission || task.grade.submissionVersion === submission.version) && (
+        {!lockedForAssignee && task.grade && (!submission || task.grade.submissionVersion === submission.version) && (
           <div className="task-grade-result-card">
             <div className="grade-badge-side">
               <span className="grade-score-number">{task.grade.score}</span>
@@ -424,6 +481,13 @@ export default function TaskDetail({ taskId }: { taskId: string }) {
               </div>
               <time>🕒 Nộp lúc: {formatDate(submission.submittedAt)}</time>
             </div>
+
+            {submissionNormalForm && (
+              <ErdNormalFormCard
+                report={submissionNormalForm}
+                title="Đánh giá dạng chuẩn lược đồ (1NF · 2NF · 3NF · BCNF)"
+              />
+            )}
 
             {submission.entities.length ? (
               <div className="submission-tables">

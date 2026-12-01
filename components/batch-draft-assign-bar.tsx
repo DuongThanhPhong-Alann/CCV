@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { DueDateAssignField, localDateTimeInputToIso } from "@/components/due-date-control";
+import { DueDateAssignField, hasInvalidScheduleRange, localDateTimeInputToIso } from "@/components/due-date-control";
 import MultiRecipientPicker, { type RecipientAccount } from "@/components/multi-recipient-picker";
 import { readJsonResponse } from "@/lib/read-json-response";
 
@@ -28,15 +28,21 @@ export default function BatchDraftAssignBar({
   onError,
 }: BatchDraftAssignBarProps) {
   const [busy, setBusy] = useState(false);
+  const [startAtLocal, setStartAtLocal] = useState("");
   const [dueAtLocal, setDueAtLocal] = useState("");
 
   if (drafts.length === 0) return null;
 
   const selectedDrafts = drafts.filter((d) => selectedIds.includes(d.id));
   const allSelected = selectedIds.length === drafts.length && drafts.length > 0;
+  const invalidSchedule = hasInvalidScheduleRange(startAtLocal, dueAtLocal);
 
   const handleBatchAssign = async (recipients: RecipientAccount[]) => {
     if (selectedIds.length === 0 || recipients.length === 0) return;
+    if (invalidSchedule) {
+      onError("Hạn nộp bài phải sau thời gian bắt đầu làm bài.");
+      return;
+    }
     setBusy(true);
     onError("");
     try {
@@ -46,6 +52,7 @@ export default function BatchDraftAssignBar({
         body: JSON.stringify({
           taskIds: selectedIds,
           assignedToIds: recipients.map((r) => r.id),
+          startAt: localDateTimeInputToIso(startAtLocal),
           dueAt: localDateTimeInputToIso(dueAtLocal),
         }),
       });
@@ -126,6 +133,8 @@ export default function BatchDraftAssignBar({
               ))}
             </div>
             <DueDateAssignField
+              startValue={startAtLocal}
+              onStartChange={setStartAtLocal}
               value={dueAtLocal}
               onChange={setDueAtLocal}
               disabled={busy}
@@ -134,6 +143,7 @@ export default function BatchDraftAssignBar({
           </div>
           <MultiRecipientPicker
             busy={busy}
+            disabled={invalidSchedule}
             onAssign={handleBatchAssign}
             inputId="batch-recipient-search"
             submitPrefix={`Giao ${selectedIds.length} đề`}

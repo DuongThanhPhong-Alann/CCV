@@ -5,6 +5,7 @@ import { authOptions } from "@/lib/auth-options";
 import { resolveUserAvatar } from "@/lib/avatars";
 import { currentOwnerId } from "@/lib/current-user";
 import { getDatabase } from "@/lib/mongodb";
+import { isBeforeStartAt, toIsoDateString } from "@/lib/task-assign";
 import { deduplicateTaskDeliveries } from "@/lib/task-dedupe";
 
 export const runtime = "nodejs";
@@ -22,6 +23,7 @@ type AssignmentDoc = {
   assignedToEmail?: string;
   sourceTaskId?: ObjectId;
   status: "draft" | "invited" | "accepted" | "declined";
+  startAt?: Date | string | null;
   dueAt?: Date | string | null;
   diagramId?: ObjectId;
   submission?: { version: number; submittedAt: Date };
@@ -30,11 +32,13 @@ type AssignmentDoc = {
   updatedAt: Date;
 };
 
-function serializeTask(task: AssignmentDoc & { _id: ObjectId }) {
+function serializeTask(task: AssignmentDoc & { _id: ObjectId }, maskLocked = false) {
+  const startAt = toIsoDateString(task.startAt);
+  const locked = maskLocked && task.status !== "draft" && task.status !== "declined" && isBeforeStartAt(startAt);
   return {
     id: task._id.toString(),
     title: task.title,
-    description: task.description,
+    description: locked ? "" : task.description,
     createdById: task.createdById.toString(),
     createdByName: task.createdByName,
     createdByEmail: task.createdByEmail,
@@ -43,10 +47,12 @@ function serializeTask(task: AssignmentDoc & { _id: ObjectId }) {
     assignedToEmail: task.assignedToEmail ?? null,
     sourceTaskId: task.sourceTaskId?.toString() ?? null,
     status: task.status,
-    dueAt: task.dueAt instanceof Date ? task.dueAt.toISOString() : typeof task.dueAt === "string" ? task.dueAt : null,
-    diagramId: task.diagramId?.toString() ?? null,
-    submission: task.submission ?? null,
-    grade: task.grade ?? null,
+    startAt,
+    dueAt: toIsoDateString(task.dueAt),
+    isLockedBeforeStart: locked,
+    diagramId: locked ? null : task.diagramId?.toString() ?? null,
+    submission: locked ? null : task.submission ?? null,
+    grade: locked ? null : task.grade ?? null,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -63,7 +69,7 @@ export async function GET() {
       title: 1, description: 1,
       createdById: 1, createdByName: 1, createdByEmail: 1,
       assignedToId: 1, assignedToName: 1, assignedToEmail: 1, sourceTaskId: 1,
-      status: 1, dueAt: 1, diagramId: 1,
+      status: 1, startAt: 1, dueAt: 1, diagramId: 1,
       "submission.version": 1, "submission.submittedAt": 1,
       grade: 1, createdAt: 1, updatedAt: 1,
     };
@@ -105,9 +111,9 @@ export async function GET() {
       }
     }
     return Response.json({
-      received: received.map(serializeTask),
+      received: received.map((task) => serializeTask(task, true)),
       sent: sent.map((task) => {
-        const serialized = serializeTask(task);
+        const serialized = serializeTask(task, false);
         const assignedToImage =
           (serialized.assignedToId ? userAvatarById.get(serialized.assignedToId) : null) ??
           resolveUserAvatar({
@@ -117,7 +123,7 @@ export async function GET() {
           });
         return { ...serialized, assignedToImage };
       }),
-      drafts: drafts.map((task) => ({ ...serializeTask(task), assignedCount: countsByTaskId.get(task._id.toString()) ?? 0 })),
+      drafts: drafts.map((task) => ({ ...serializeTask(task, false), assignedCount: countsByTaskId.get(task._id.toString()) ?? 0 })),
     }, { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
   } catch {
     return Response.json({ error: "Không thể tải bài tập. Kiểm tra kết nối Supabase hoặc MongoDB." }, { status: 503 });

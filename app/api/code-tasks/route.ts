@@ -3,7 +3,7 @@ import { ObjectId } from "mongodb";
 import { listAppDocuments, writeAppDocument, type AppDocument } from "@/lib/app-data";
 import { authOptions } from "@/lib/auth-options";
 import { resolveUserAvatar } from "@/lib/avatars";
-import { sanitizeCodeBundle, sanitizeCriteria } from "@/lib/code-grader";
+import { EMPTY_CODE_BUNDLE, sanitizeCodeBundle, sanitizeCriteria } from "@/lib/code-grader";
 import type {
   CodeAutoGradeResult,
   CodeBundle,
@@ -13,6 +13,7 @@ import type {
 } from "@/lib/code-task-types";
 import { currentOwnerId } from "@/lib/current-user";
 import { getDatabase } from "@/lib/mongodb";
+import { isBeforeStartAt, toIsoDateString } from "@/lib/task-assign";
 import { deduplicateTaskDeliveries } from "@/lib/task-dedupe";
 
 export const runtime = "nodejs";
@@ -36,6 +37,7 @@ type CodeTaskDoc = {
   assignedToEmail?: string;
   sourceTaskId?: ObjectId;
   status: "draft" | "invited" | "accepted" | "declined";
+  startAt?: Date | string | null;
   dueAt?: Date | string | null;
   acceptedAt?: Date;
   lastRun?: CodeRunSnapshot | null;
@@ -58,17 +60,19 @@ function summarizeAutoGrade(autoGrade?: CodeAutoGradeResult | null) {
   };
 }
 
-function serializeCodeTaskSummary(task: CodeTaskDoc & { _id: ObjectId }, includeSolution: boolean) {
+function serializeCodeTaskSummary(task: CodeTaskDoc & { _id: ObjectId }, includeSolution: boolean, maskLocked = false) {
+  const startAt = toIsoDateString(task.startAt);
+  const locked = maskLocked && task.status !== "draft" && task.status !== "declined" && isBeforeStartAt(startAt);
   return {
     id: task._id.toString(),
     taskType: "code" as const,
     title: task.title,
-    description: task.description,
+    description: locked ? "" : task.description,
     ...(task.category ? { category: task.category } : {}),
     ...(task.difficulty ? { difficulty: task.difficulty } : {}),
-    starterCode: sanitizeCodeBundle(task.starterCode),
+    starterCode: locked ? { ...EMPTY_CODE_BUNDLE } : sanitizeCodeBundle(task.starterCode),
     ...(includeSolution ? { solutionCode: sanitizeCodeBundle(task.solutionCode) } : {}),
-    criteria: Array.isArray(task.criteria) ? task.criteria : [],
+    criteria: locked ? [] : Array.isArray(task.criteria) ? task.criteria : [],
     passThreshold: typeof task.passThreshold === "number" ? task.passThreshold : 100,
     createdById: task.createdById.toString(),
     createdByName: task.createdByName,
@@ -78,23 +82,29 @@ function serializeCodeTaskSummary(task: CodeTaskDoc & { _id: ObjectId }, include
     assignedToEmail: task.assignedToEmail ?? null,
     sourceTaskId: task.sourceTaskId?.toString() ?? null,
     status: task.status,
-    dueAt: task.dueAt instanceof Date ? task.dueAt.toISOString() : typeof task.dueAt === "string" ? task.dueAt : null,
-    lastRun: task.lastRun
-      ? {
-          runCount: task.lastRun.runCount,
-          ranAt: task.lastRun.ranAt,
-          autoGrade: summarizeAutoGrade(task.lastRun.autoGrade),
-        }
-      : null,
-    submission: task.submission
-      ? {
-          version: task.submission.version,
-          submittedAt: task.submission.submittedAt,
-          runCount: task.submission.runCount,
-          autoGrade: summarizeAutoGrade(task.submission.autoGrade),
-        }
-      : null,
-    grade: task.grade ?? null,
+    startAt,
+    dueAt: toIsoDateString(task.dueAt),
+    isLockedBeforeStart: locked,
+    lastRun: locked
+      ? null
+      : task.lastRun
+        ? {
+            runCount: task.lastRun.runCount,
+            ranAt: task.lastRun.ranAt,
+            autoGrade: summarizeAutoGrade(task.lastRun.autoGrade),
+          }
+        : null,
+    submission: locked
+      ? null
+      : task.submission
+        ? {
+            version: task.submission.version,
+            submittedAt: task.submission.submittedAt,
+            runCount: task.submission.runCount,
+            autoGrade: summarizeAutoGrade(task.submission.autoGrade),
+          }
+        : null,
+    grade: locked ? null : task.grade ?? null,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -157,9 +167,9 @@ export async function GET() {
     }
 
     return Response.json({
-      received: received.map((task) => serializeCodeTaskSummary(task, false)),
+      received: received.map((task) => serializeCodeTaskSummary(task, false, true)),
       sent: sent.map((task) => {
-        const serialized = serializeCodeTaskSummary(task, true);
+        const serialized = serializeCodeTaskSummary(task, true, false);
         const assignedToImage =
           (serialized.assignedToId ? userAvatarById.get(serialized.assignedToId) : null) ??
           resolveUserAvatar({

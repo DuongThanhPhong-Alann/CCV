@@ -5,7 +5,7 @@ import type { CodeBundle, CodeCriterion } from "@/lib/code-task-types";
 import { currentOwnerId } from "@/lib/current-user";
 import { isMailConfigured, sendTasksAssignedEmail } from "@/lib/mailer";
 import { getDatabase } from "@/lib/mongodb";
-import { parseDueAtInput, resolveAssignRecipients } from "@/lib/task-assign";
+import { parseTaskScheduleInputs, resolveAssignRecipients } from "@/lib/task-assign";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -54,9 +54,9 @@ export async function POST(request: Request) {
         { status: resolved.status ?? 400 },
       );
     }
-    const parsedDue = parseDueAtInput(body.dueAt);
-    if (parsedDue.error) {
-      return Response.json({ error: parsedDue.error }, { status: 400 });
+    const parsedSchedule = parseTaskScheduleInputs(body);
+    if (parsedSchedule.error) {
+      return Response.json({ error: parsedSchedule.error }, { status: 400 });
     }
 
     const tasksCol = getDatabase().collection<CodeTaskDoc>("tasks");
@@ -104,7 +104,7 @@ export async function POST(request: Request) {
         toName: string;
         assignerName: string;
         assignerEmail: string;
-        tasks: Array<{ id: string; title: string; category?: string; difficulty?: string; dueAt?: Date | null }>;
+        tasks: Array<{ id: string; title: string; category?: string; difficulty?: string; startAt?: Date | null; dueAt?: Date | null }>;
       }
     >();
 
@@ -135,7 +135,8 @@ export async function POST(request: Request) {
             assignedToEmail: recipient.email,
             sourceTaskId: draft._id,
             status: "invited",
-            ...(parsedDue.dueAt ? { dueAt: parsedDue.dueAt } : {}),
+            ...(parsedSchedule.startAt ? { startAt: parsedSchedule.startAt } : {}),
+            ...(parsedSchedule.dueAt ? { dueAt: parsedSchedule.dueAt } : {}),
             createdAt: now,
             updatedAt: now,
           }),
@@ -153,7 +154,8 @@ export async function POST(request: Request) {
           title: draft.title,
           category: draft.category,
           difficulty: draft.difficulty,
-          dueAt: parsedDue.dueAt,
+          startAt: parsedSchedule.startAt,
+          dueAt: parsedSchedule.dueAt,
         });
         recipientBatches.set(recKey, entry);
       }

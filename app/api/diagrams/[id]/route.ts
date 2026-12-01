@@ -2,6 +2,7 @@ import { ObjectId } from "mongodb";
 import { deleteAppDocument, findAppDocument, writeAppDocument, type AppDocument } from "@/lib/app-data";
 import { currentOwnerId } from "@/lib/current-user";
 import { getDatabase } from "@/lib/mongodb";
+import { formatNotStartedError, isBeforeStartAt, toIsoDateString } from "@/lib/task-assign";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,11 +26,22 @@ export async function GET(_request: Request, { params }: RouteContext) {
     if (!diagram) return Response.json({ error: "Không tìm thấy sơ đồ." }, { status: 404 });
     if (!diagram.ownerId.equals(ownerId)) return Response.json({ error: "Not found." }, { status: 404 });
     const taskPrompt = diagram.taskId
-      ? await findAppDocument<AppDocument & { title?: string; description?: string }>("tasks", diagram.taskId.toString(), () => getDatabase().collection<{ title?: string; description?: string }>("tasks").findOne(
+      ? await findAppDocument<AppDocument & { title?: string; description?: string; startAt?: Date | string | null }>("tasks", diagram.taskId.toString(), () => getDatabase().collection<{ title?: string; description?: string; startAt?: Date | string | null }>("tasks").findOne(
           { _id: diagram.taskId, assignedToId: ownerId },
-          { projection: { title: 1, description: 1 } },
+          { projection: { title: 1, description: 1, startAt: 1 } },
         ))
       : null;
+    if (taskPrompt && isBeforeStartAt(taskPrompt.startAt)) {
+      return Response.json(
+        {
+          error: formatNotStartedError(taskPrompt.startAt),
+          lockedBeforeStart: true,
+          taskId: diagram.taskId?.toString() ?? null,
+          startAt: toIsoDateString(taskPrompt.startAt),
+        },
+        { status: 403 },
+      );
+    }
     return Response.json({
       id: diagram._id.toString(),
       name: diagram.name,
@@ -76,8 +88,29 @@ export async function PATCH(request: Request, { params }: RouteContext) {
   if (Object.keys(update).length === 0) return Response.json({ error: "Không có thay đổi để lưu." }, { status: 400 });
 
   try {
-    const diagram = await findAppDocument<AppDocument & { ownerId: ObjectId }>("diagrams", id, () => getDatabase().collection("diagrams").findOne(filter));
+    const diagram = await findAppDocument<AppDocument & { ownerId: ObjectId; taskId?: ObjectId }>("diagrams", id, () => getDatabase().collection("diagrams").findOne(filter));
     if (!diagram || !diagram.ownerId.equals(ownerId)) return Response.json({ error: "Không tìm thấy sơ đồ." }, { status: 404 });
+    if (diagram.taskId) {
+      const linkedTask = await findAppDocument<AppDocument & { startAt?: Date | string | null }>(
+        "tasks",
+        diagram.taskId.toString(),
+        () => getDatabase().collection<{ startAt?: Date | string | null }>("tasks").findOne(
+          { _id: diagram.taskId, assignedToId: ownerId },
+          { projection: { startAt: 1 } },
+        ),
+      );
+      if (linkedTask && isBeforeStartAt(linkedTask.startAt)) {
+        return Response.json(
+          {
+            error: formatNotStartedError(linkedTask.startAt),
+            lockedBeforeStart: true,
+            taskId: diagram.taskId.toString(),
+            startAt: toIsoDateString(linkedTask.startAt),
+          },
+          { status: 403 },
+        );
+      }
+    }
     const updatedAt = new Date();
     await writeAppDocument("diagrams", { ...diagram, ...update, updatedAt });
     return Response.json({ ok: true, updatedAt: updatedAt.toISOString() });

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import AppTopbar from "@/components/app-topbar";
 import BatchDraftAssignBar from "@/components/batch-draft-assign-bar";
 import BoxesLoader from "@/components/boxes-loader";
+import { isBeforeStartTime } from "@/components/due-date-control";
 import GradientProgressBar from "@/components/gradient-progress-bar";
 import IosCheckbox from "@/components/ios-checkbox";
 import MailActionsBar from "@/components/mail-actions-bar";
@@ -158,8 +159,14 @@ function isTaskOverdue(dueAt?: string | null): boolean {
   return Number.isFinite(ms) && ms < Date.now();
 }
 
+function isCodeTaskLocked(task: CodeTaskItem): boolean {
+  if (task.status === "draft" || task.status === "declined") return false;
+  return Boolean(task.isLockedBeforeStart || isBeforeStartTime(task.startAt));
+}
+
 function isCodeTaskOverdueUnpassed(task: CodeTaskItem): boolean {
   if (task.status === "draft" || task.status === "declined") return false;
+  if (isCodeTaskLocked(task)) return false;
   const autoGrade = getLatestAutoGrade(task);
   if (autoGrade?.passed) return false;
   return isTaskOverdue(task.dueAt);
@@ -171,6 +178,7 @@ function isCodeEffectivelyAccepted(task: CodeTaskItem): boolean {
 
 function codeTaskPedestalTone(task: CodeTaskItem): PedestalTone {
   if (task.status === "draft") return "slate";
+  if (isCodeTaskLocked(task)) return "slate";
   const autoGrade = getLatestAutoGrade(task);
   if (autoGrade?.passed) return "green";
   if (task.status === "declined") return "red";
@@ -182,6 +190,7 @@ function codeTaskPedestalTone(task: CodeTaskItem): PedestalTone {
 function codeTaskState(task: CodeTaskItem, scope: TaskScope) {
   if (task.status === "draft") return { label: "Trong kho", tone: "draft" };
   if (task.status === "declined") return { label: "Đã từ chối", tone: "declined" };
+  if (isCodeTaskLocked(task)) return { label: "Chưa đến giờ mở", tone: "locked" };
   const autoGrade = getLatestAutoGrade(task);
   if (autoGrade?.passed) {
     return { label: `PASS · ${autoGrade.percentage}%`, tone: "graded" };
@@ -865,6 +874,11 @@ export default function CodeTasksWorkspace() {
                               <span className="task-list-date">
                                 🕒 {task.lastRun?.ranAt ? `Run gần nhất: ${formatDate(task.lastRun.ranAt)}` : `Cập nhật: ${formatDate(task.updatedAt)}`}
                               </span>
+                              {task.startAt && (
+                                <span className={`start-pill ${isCodeTaskLocked(task) ? "is-locked" : ""}`}>
+                                  {isCodeTaskLocked(task) ? "🔒 Mở lúc:" : "🚀 Bắt đầu:"} {formatDate(task.startAt)}
+                                </span>
+                              )}
                               {task.dueAt && (
                                 <span className={`due-pill ${isCodeTaskOverdueUnpassed(task) ? "is-overdue" : ""}`}>
                                   {isCodeTaskOverdueUnpassed(task) ? "⚠️ Quá hạn:" : "⏰ Hạn:"} {formatDate(task.dueAt)}

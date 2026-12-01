@@ -1,6 +1,19 @@
+import type { ErdNormalFormReport } from "@/lib/erd-normal-form";
+
 export type TaskStatus = "draft" | "invited" | "accepted" | "declined";
 
-export type TaskColumnSnapshot = { id?: string; name?: string; type?: string; pk?: boolean };
+export type TaskColumnSnapshot = {
+  id?: string;
+  name?: string;
+  type?: string;
+  pk?: boolean;
+  fk?: boolean;
+  unique?: boolean;
+  nullable?: boolean;
+  references?: { entityId?: string; columnId?: string };
+  relationId?: string;
+  uniqueGroup?: string;
+};
 export type TaskEntitySnapshot = { id?: string; name?: string; columns?: TaskColumnSnapshot[] };
 export type TaskRelationSnapshot = { id?: string; from?: string; to?: string; label?: string };
 
@@ -11,6 +24,7 @@ export type TaskSubmission = {
   entities: TaskEntitySnapshot[];
   relations: TaskRelationSnapshot[];
   decorations: unknown[];
+  normalForm?: ErdNormalFormReport | null;
 };
 
 export type TaskGrade = {
@@ -25,6 +39,7 @@ export type TaskDelivery = {
   assignedToName: string | null;
   assignedToEmail: string | null;
   status: TaskStatus;
+  startAt?: string | null;
   dueAt?: string | null;
   submission: { version: number; submittedAt?: string } | null;
   grade: { score: number; submissionVersion: number } | null;
@@ -46,7 +61,9 @@ export type AssignmentTask = {
   assignedCount?: number;
   deliveries?: TaskDelivery[];
   status: TaskStatus;
+  startAt?: string | null;
   dueAt?: string | null;
+  isLockedBeforeStart?: boolean;
   diagramId: string | null;
   acceptedAt?: string | null;
   submission: TaskSubmission | null;

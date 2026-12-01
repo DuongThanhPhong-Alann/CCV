@@ -95,6 +95,7 @@ export type CodeTaskDelivery = {
   assignedToName: string | null;
   assignedToEmail: string | null;
   status: TaskStatus;
+  startAt?: string | null;
   dueAt?: string | null;
   lastRun: {
     percentage: number;
@@ -146,7 +147,9 @@ export type CodeTask = {
   assignedCount?: number;
   deliveries?: CodeTaskDelivery[];
   status: TaskStatus;
+  startAt?: string | null;
   dueAt?: string | null;
+  isLockedBeforeStart?: boolean;
   acceptedAt?: string | null;
   savedCode?: CodeBundle | null;
   lastRun: CodeRunSnapshot | null;

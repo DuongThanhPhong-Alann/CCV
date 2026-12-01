@@ -7,7 +7,14 @@ import AppTopbar from "@/components/app-topbar";
 import BoxesLoader from "@/components/boxes-loader";
 import CodeEditorPane from "@/components/code-editor-pane";
 import GradientProgressBar from "@/components/gradient-progress-bar";
-import { DueDateAssignField, DueDateEditorCard, localDateTimeInputToIso } from "@/components/due-date-control";
+import {
+  DueDateAssignField,
+  DueDateEditorCard,
+  TaskStartLockPanel,
+  hasInvalidScheduleRange,
+  isBeforeStartTime,
+  localDateTimeInputToIso,
+} from "@/components/due-date-control";
 import CodePreviewFrame, {
   analyzeCodeInSandbox,
   evaluateCodeInSandbox,
@@ -36,11 +43,16 @@ function formatDate(value?: string | null) {
 
 function taskStatusLabel(task: {
   status: CodeTask["status"];
+  startAt?: string | null;
+  isLockedBeforeStart?: boolean;
   lastRun?: { autoGrade?: { percentage: number; passed: boolean } | null } | null;
   submission?: { autoGrade?: { percentage: number; passed: boolean } | null } | null;
 }) {
   if (task.status === "draft") return { label: "Trong kho", tone: "draft" };
   if (task.status === "declined") return { label: "Đã từ chối", tone: "declined" };
+  if (task.isLockedBeforeStart || isBeforeStartTime(task.startAt)) {
+    return { label: "Chưa đến giờ mở", tone: "locked" };
+  }
   if (task.status === "invited") return { label: "Đang chờ nhận", tone: "waiting" };
   const autoGrade = task.submission?.autoGrade ?? task.lastRun?.autoGrade ?? null;
   if (autoGrade) {
@@ -128,6 +140,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
   const [draftExecutedCode, setDraftExecutedCode] = useState<CodeBundle>({ ...EMPTY_CODE_BUNDLE });
   const [draftGradeResult, setDraftGradeResult] = useState<CodeAutoGradeResult | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const [assignStartAtLocal, setAssignStartAtLocal] = useState("");
   const [assignDueAtLocal, setAssignDueAtLocal] = useState("");
 
   // Assignee IDE state
@@ -191,6 +204,12 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
         if (loaded.status === "draft" && (loaded.criteria?.length ?? 0) > 0) {
           void evaluateCodeInSandbox(sol, loaded.criteria ?? [], loaded.passThreshold ?? 100).then(setDraftGradeResult);
         }
+      } else if (loaded.isLockedBeforeStart || isBeforeStartTime(loaded.startAt)) {
+        setStudentCode({ ...EMPTY_CODE_BUNDLE });
+        setExecutedCode({ ...EMPTY_CODE_BUNDLE });
+        setAutoGradeResult(null);
+        dirtyRef.current = false;
+        setLastSavedLabel("");
       } else {
         const storageKey = `code_task_draft_${loaded.id}`;
         let initialCode =
@@ -236,7 +255,15 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
   }, [taskId]);
 
   useEffect(() => {
-    if (viewerRole !== "assignee" || !task || task.status !== "accepted") return;
+    if (
+      viewerRole !== "assignee" ||
+      !task ||
+      task.status !== "accepted" ||
+      task.isLockedBeforeStart ||
+      isBeforeStartTime(task.startAt)
+    ) {
+      return;
+    }
     try {
       window.localStorage.setItem(`code_task_draft_${task.id}`, JSON.stringify(studentCode));
     } catch {
@@ -355,6 +382,10 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
 
   const assignTask = async (selectedRecipients: RecipientAccount[]) => {
     if (!selectedRecipients.length) return;
+    if (hasInvalidScheduleRange(assignStartAtLocal, assignDueAtLocal)) {
+      setError("Hạn nộp bài phải sau thời gian bắt đầu làm bài.");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -365,6 +396,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
         body: JSON.stringify({
           action: "assign",
           assignedToIds: selectedRecipients.map((item) => item.id),
+          startAt: localDateTimeInputToIso(assignStartAtLocal),
           dueAt: localDateTimeInputToIso(assignDueAtLocal),
         }),
       });
@@ -386,7 +418,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
     }
   };
 
-  const updateDueDate = async (isoDueAt: string | null) => {
+  const updateDueDate = async (schedule: { startAt: string | null; dueAt: string | null }) => {
     setBusy(true);
     setError("");
     setNotice("");
@@ -394,18 +426,22 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
       const response = await fetch(`/api/code-tasks/${taskId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "updateDueDate", dueAt: isoDueAt }),
+        body: JSON.stringify({
+          action: "updateDueDate",
+          startAt: schedule.startAt,
+          dueAt: schedule.dueAt,
+        }),
       });
       const result = await readJsonResponse<{ error?: string; updatedCount?: number; emailSentCount?: number; emailSent?: boolean }>(response);
-      if (!response.ok) throw new Error(result.error || "Không thể cập nhật hạn nộp bài.");
+      if (!response.ok) throw new Error(result.error || "Không thể cập nhật thời gian làm bài.");
       const sentInfo =
         result.emailSent || (result.emailSentCount ?? 0) > 0
-          ? " Đã gửi email thông báo hạn mới tới học viên."
+          ? " Đã gửi email thông báo thời gian mới tới học viên."
           : "";
-      setNotice(`Đã cập nhật hạn nộp bài cho ${result.updatedCount ?? 1} lượt làm bài.${sentInfo}`);
+      setNotice(`Đã cập nhật thời gian làm bài cho ${result.updatedCount ?? 1} lượt làm bài.${sentInfo}`);
       await loadTask();
     } catch (dueError) {
-      setError(dueError instanceof Error ? dueError.message : "Không thể cập nhật hạn nộp bài.");
+      setError(dueError instanceof Error ? dueError.message : "Không thể cập nhật thời gian làm bài.");
     } finally {
       setBusy(false);
     }
@@ -605,6 +641,12 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
   }
 
   const isCreator = viewerRole === "creator";
+  const isScheduledLocked =
+    task.status !== "draft" &&
+    task.status !== "declined" &&
+    Boolean(task.isLockedBeforeStart || isBeforeStartTime(task.startAt));
+  const lockedForAssignee = !isCreator && isScheduledLocked;
+  const assignInvalidSchedule = hasInvalidScheduleRange(assignStartAtLocal, assignDueAtLocal);
   const state = taskStatusLabel(task);
   const studentDisplayCode =
     task.lastRun?.code ?? task.submission?.code ?? task.savedCode ?? task.starterCode ?? EMPTY_CODE_BUNDLE;
@@ -668,16 +710,25 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
             </div>
             <div className="task-detail-dates-col">
               <span className="task-detail-date">🕒 Ngày tạo: {formatDate(task.createdAt)}</span>
+              {task.startAt && (
+                <span className={`start-pill ${isScheduledLocked ? "is-locked" : ""}`}>
+                  {isScheduledLocked ? "🔒 Mở bài lúc:" : "🚀 Bắt đầu:"} {formatDate(task.startAt)}
+                </span>
+              )}
               {task.dueAt && <span className="due-pill">⏰ Hạn nộp: {formatDate(task.dueAt)}</span>}
             </div>
           </div>
 
-          <div className="task-description-box">
-            <div className="task-description-header">
-              <span>📋 ĐỀ BÀI & YÊU CẦU ({task.criteria.length} TIÊU CHÍ · NGƯỠNG PASS {task.passThreshold}%)</span>
+          {lockedForAssignee && task.startAt ? (
+            <TaskStartLockPanel startAt={task.startAt} taskKind="code" onUnlocked={loadTask} />
+          ) : (
+            <div className="task-description-box">
+              <div className="task-description-header">
+                <span>📋 ĐỀ BÀI & YÊU CẦU ({task.criteria.length} TIÊU CHÍ · NGƯỠNG PASS {task.passThreshold}%)</span>
+              </div>
+              <p>{task.description}</p>
             </div>
-            <p>{task.description}</p>
-          </div>
+          )}
 
           <div className="task-people-grid">
             <div className="task-person-card">
@@ -996,6 +1047,8 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
                   <h2>Giao bài tập code cho nhiều học viên</h2>
                   <p>Chọn một hoặc nhiều học viên để giao cùng lúc. Hãy nhớ bấm “Lưu thay đổi đề” trước nếu bạn vừa sửa tiêu chí hoặc code.</p>
                   <DueDateAssignField
+                    startValue={assignStartAtLocal}
+                    onStartChange={setAssignStartAtLocal}
                     value={assignDueAtLocal}
                     onChange={setAssignDueAtLocal}
                     disabled={busy}
@@ -1004,7 +1057,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
                 </div>
                 <MultiRecipientPicker
                   busy={busy}
-                  disabled={draftCriteria.length === 0}
+                  disabled={draftCriteria.length === 0 || assignInvalidSchedule}
                   alreadyAssignedEmails={deliveries.map((d) => d.assignedToEmail ?? "").filter(Boolean)}
                   onAssign={assignTask}
                   inputId="code-recipient-search"
@@ -1024,6 +1077,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
                     <Link href="/code-tasks?scope=sent">Xem tất cả bài đã giao →</Link>
                   </header>
                   <DueDateEditorCard
+                    currentStartAt={deliveries[0]?.startAt ?? null}
                     currentDueAt={deliveries[0]?.dueAt ?? null}
                     busy={busy}
                     label={`Hạn nộp chung cho ${deliveries.length} lượt đã giao`}
@@ -1034,6 +1088,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
                       const dGrade = delivery.submission ?? delivery.lastRun;
                       const dState = taskStatusLabel({
                         status: delivery.status,
+                        startAt: delivery.startAt,
                         lastRun: delivery.lastRun ? { autoGrade: delivery.lastRun } : null,
                         submission: delivery.submission ? { autoGrade: delivery.submission } : null,
                       });
@@ -1072,11 +1127,18 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
 
           {isCreator && task.status !== "draft" && (
             <DueDateEditorCard
+              currentStartAt={task.startAt}
               currentDueAt={task.dueAt}
               busy={busy}
               label="Hạn nộp lượt bài này"
               onSave={updateDueDate}
             />
+          )}
+
+          {isCreator && isScheduledLocked && task.startAt && (
+            <div className="task-notice notice-waiting">
+              🔒 Bài tập này đang được khóa với học viên cho đến <strong>{formatDate(task.startAt)}</strong>. Học viên chưa thể xem đề bài hoặc bắt đầu code trước giờ mở.
+            </div>
           )}
 
           {/* ─── CREATOR VIEWING ASSIGNED TASK: REUSE / LINK ──────── */}
@@ -1100,7 +1162,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
           )}
 
           {/* ─── ASSIGNEE: INVITED ────────────────────────────────── */}
-          {!isCreator && task.status === "invited" && (
+          {!isCreator && !lockedForAssignee && task.status === "invited" && (
             <section className="task-action-panel invitation-panel">
               <div>
                 <h2>Lời mời làm bài tập Code</h2>
@@ -1128,7 +1190,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
           )}
 
           {/* ─── ASSIGNEE: WORKING VS CODE IDE ────────────────────── */}
-          {!isCreator && task.status === "accepted" && (
+          {!isCreator && !lockedForAssignee && task.status === "accepted" && (
             <section className="code-workspace-section">
               {!isMobile && <RunCodeOverlay visible={running} label="Đang chạy code & chấm điểm…" />}
               {(!isMobile || autoGradeResult || lastSavedLabel) && (
@@ -1263,7 +1325,7 @@ export default function CodeTaskDetail({ taskId }: { taskId: string }) {
           )}
 
           {/* ─── GRADE CARD (after latest Run) ────────────────────── */}
-          {task.grade && (task.lastRun || task.submission) && (
+          {!lockedForAssignee && task.grade && (task.lastRun || task.submission) && (
             <div className="task-grade-result-card" style={{ marginTop: 22 }}>
               <div className="grade-badge-side">
                 <span className="grade-score-number">{task.grade.score}</span>

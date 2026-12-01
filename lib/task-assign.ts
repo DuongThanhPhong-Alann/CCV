@@ -84,20 +84,108 @@ export async function resolveAssignRecipients(
   return { recipients };
 }
 
+const VIETNAM_TIMEZONE = "Asia/Ho_Chi_Minh";
+
+function parseOptionalDateInput(
+  raw: unknown,
+  invalidTypeError: string,
+  invalidFormatError: string,
+): { date: Date | null; error?: string } {
+  if (raw === null || raw === undefined) return { date: null };
+  if (typeof raw !== "string") return { date: null, error: invalidTypeError };
+  const trimmed = raw.trim();
+  if (!trimmed) return { date: null };
+  const normalized =
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(trimmed) ? `${trimmed}+07:00` : trimmed;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) {
+    return { date: null, error: invalidFormatError };
+  }
+  return { date: parsed };
+}
+
+/**
+ * Parses an optional assignment start time (`startAt`) from client input.
+ * Naive `YYYY-MM-DDTHH:mm` values are interpreted in Vietnam time (+07:00).
+ */
+export function parseStartAtInput(raw: unknown): { startAt: Date | null; error?: string } {
+  const res = parseOptionalDateInput(
+    raw,
+    "Thời gian bắt đầu làm bài không hợp lệ.",
+    "Định dạng ngày giờ bắt đầu chưa đúng.",
+  );
+  return { startAt: res.date, error: res.error };
+}
+
 /**
  * Parses an optional assignment deadline (`dueAt`) from client input.
  * Naive `YYYY-MM-DDTHH:mm` values are interpreted in Vietnam time (+07:00).
  */
 export function parseDueAtInput(raw: unknown): { dueAt: Date | null; error?: string } {
-  if (raw === null || raw === undefined) return { dueAt: null };
-  if (typeof raw !== "string") return { dueAt: null, error: "Hạn nộp bài không hợp lệ." };
-  const trimmed = raw.trim();
-  if (!trimmed) return { dueAt: null };
-  const normalized =
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(trimmed) ? `${trimmed}+07:00` : trimmed;
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) {
-    return { dueAt: null, error: "Định dạng ngày giờ hạn nộp chưa đúng." };
+  const res = parseOptionalDateInput(
+    raw,
+    "Hạn nộp bài không hợp lệ.",
+    "Định dạng ngày giờ hạn nộp chưa đúng.",
+  );
+  return { dueAt: res.date, error: res.error };
+}
+
+/**
+ * Parses and cross-validates optional `startAt` and `dueAt` inputs.
+ */
+export function parseTaskScheduleInputs(body: Record<string, unknown>): {
+  startAt: Date | null;
+  dueAt: Date | null;
+  error?: string;
+} {
+  const parsedStart = parseStartAtInput(body.startAt);
+  if (parsedStart.error) {
+    return { startAt: null, dueAt: null, error: parsedStart.error };
   }
-  return { dueAt: parsed };
+  const parsedDue = parseDueAtInput(body.dueAt);
+  if (parsedDue.error) {
+    return { startAt: null, dueAt: null, error: parsedDue.error };
+  }
+  if (parsedStart.startAt && parsedDue.dueAt && parsedDue.dueAt.getTime() <= parsedStart.startAt.getTime()) {
+    return {
+      startAt: null,
+      dueAt: null,
+      error: "Hạn nộp bài phải sau thời gian bắt đầu làm bài.",
+    };
+  }
+  return { startAt: parsedStart.startAt, dueAt: parsedDue.dueAt };
+}
+
+export function toIsoDateString(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  if (typeof value === "string") {
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+  }
+  return null;
+}
+
+export function isBeforeStartAt(
+  startAt: Date | string | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!startAt) return false;
+  const date = startAt instanceof Date ? startAt : new Date(startAt);
+  const ms = date.getTime();
+  return Number.isFinite(ms) && ms > nowMs;
+}
+
+export function formatNotStartedError(startAt: Date | string | null | undefined): string {
+  const iso = toIsoDateString(startAt);
+  if (!iso) return "Chưa đến thời gian bắt đầu làm bài.";
+  const formatted = new Intl.DateTimeFormat("vi-VN", {
+    timeZone: VIETNAM_TIMEZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  }).format(new Date(iso));
+  return `Chưa đến thời gian bắt đầu làm bài (mở lúc ${formatted}). Vui lòng quay lại khi đến giờ.`;
 }
