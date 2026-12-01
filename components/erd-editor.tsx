@@ -1057,7 +1057,7 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
           {lockedTaskId ? (
             <Link href={`/tasks/${lockedTaskId}`}>Xem đồng hồ đếm ngược mở bài</Link>
           ) : (
-            <Link href="/">Về danh sách sơ đồ</Link>
+            <Link href="/diagrams">Về danh sách sơ đồ</Link>
           )}
         </>
       ) : (
@@ -1090,12 +1090,12 @@ export default function ErdEditor({ diagramId }: { diagramId: string }) {
     <div className="app-shell">
       <header className="topbar">
         <div className="brand-lockup">
-          <Link className="brand-logo-frame" href="/" aria-label="Về danh sách sơ đồ">
+          <Link className="brand-logo-frame" href="/" aria-label="Về trang chủ">
             <Image className="brand-logo" src="/erd-draw-logo.png" alt="ERD Draw" width={144} height={96} priority unoptimized />
           </Link>
-          <Link className="mobile-back-home" href="/">← Sơ đồ</Link>
+          <Link className="mobile-back-home" href="/diagrams">← Sơ đồ</Link>
           <span className="brand-divider" />
-          <div className="breadcrumb"><Link href="/">Sơ đồ của tôi</Link><Icon name="chevron" size={14} /><strong>{projectName}</strong></div>
+          <div className="breadcrumb"><Link href="/diagrams">Sơ đồ của tôi</Link><Icon name="chevron" size={14} /><strong>{projectName}</strong></div>
         </div>
         <div className="topbar-right">
           <div className="save-state"><span className={`save-dot ${saved === "saved" ? "is-saved" : saved === "error" ? "has-error" : ""}`} />{saved === "saved" ? "Đã lưu" : saved === "saving" ? "Đang lưu" : "Lỗi lưu"}</div>

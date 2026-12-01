@@ -22,7 +22,9 @@ function parseRouteActivity(pathname: string): {
   const diagramMatch = pathname.match(/^\/diagrams\/([0-9a-f]{24})(?:\/|$)/i);
   if (diagramMatch) return { kind: "diagram", path: `/diagrams/${diagramMatch[1]}`, targetId: diagramMatch[1] };
 
+  if (pathname.startsWith("/diagrams")) return { kind: "browse", path: "/diagrams", targetId: null };
   if (pathname.startsWith("/closure")) return { kind: "closure", path: "/closure", targetId: null };
+  if (pathname.startsWith("/web-builder")) return { kind: "browse", path: "/web-builder", targetId: null };
   if (pathname.startsWith("/code-tasks")) return { kind: "browse", path: "/code-tasks", targetId: null };
   if (pathname.startsWith("/tasks")) return { kind: "browse", path: "/tasks", targetId: null };
   if (pathname.startsWith("/activity")) return { kind: "browse", path: "/activity", targetId: null };
